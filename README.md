@@ -1,8 +1,116 @@
 # VBook
 
+[English](#english) | [中文](#中文)
+
+---
+
+## English
+
+Convert YouTube videos, Bilibili videos, and podcasts into beautiful EPUB ebooks, automatically delivered to your email.
+
+### Features
+
+- 🎬 **Multi-platform Support**: YouTube, Bilibili, and podcasts
+- 📝 **Smart Conversion**: Transform video transcripts into magazine-style articles
+- 📖 **EPUB Generation**: Generate beautifully formatted ebooks
+- 📧 **Email Delivery**: Automatically send to Kindle or other reading devices
+- 🔄 **Subscription Management**: Subscribe to channels and auto-fetch updates
+- 🌐 **Web Interface**: Clean dashboard built with Streamlit
+
+### Quick Start
+
+#### 1. Clone the repository
+
+```bash
+git clone https://github.com/saitedong/vbook.git
+cd vbook
+```
+
+#### 2. Install dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+#### 3. Configure API
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` file with your API keys:
+
+```bash
+# DeepSeek API (article generation)
+DEEPSEEK_API_KEY=your_deepseek_api_key
+
+# Gmail (email sending)
+GMAIL_ADDRESS=your_email@gmail.com
+GMAIL_APP_PASSWORD=your_app_password
+
+# Tencent Cloud ASR (podcast transcription, optional)
+TENCENT_SECRET_ID=your_secret_id
+TENCENT_SECRET_KEY=your_secret_key
+
+# Recipient email
+RECIPIENT_EMAIL=your_kindle_email@kindle.com
+```
+
+#### 4. Launch Web Interface
+
+```bash
+streamlit run dashboard.py
+```
+
+Visit http://localhost:8501 to get started.
+
+### Getting API Keys
+
+| API | How to get |
+|-----|------------|
+| DeepSeek | Visit [platform.deepseek.com](https://platform.deepseek.com/) |
+| Gmail App Password | Enable 2FA → Create app password in [Google Security](https://myaccount.google.com/security) |
+| Tencent ASR | Get keys from [Tencent Cloud Console](https://console.cloud.tencent.com/cam/capi) |
+
+### Usage
+
+**Add videos**: Paste video links (up to 20 at once) in the web interface.
+
+**Subscribe channels**: Add YouTube/Bilibili channels for automatic updates.
+
+**Generate EPUB**: Click "Generate" to process all pending videos and receive the ebook via email.
+
+### Command Line
+
+```bash
+python main.py run      # Generate digest
+python main.py list     # List subscriptions
+python main.py pending  # List pending videos
+python main.py add URL  # Add a video
+```
+
+### Project Structure
+
+```
+vbook/
+├── dashboard.py        # Web interface
+├── main.py             # Main entry point
+├── core/
+│   ├── extractors/     # Video extractors
+│   ├── article_writer.py
+│   ├── epub_generator.py
+│   ├── email_sender.py
+│   └── subscription.py
+└── newsletters/        # Generated EPUB files
+```
+
+---
+
+## 中文
+
 将 YouTube、B站视频和播客转换为精美的 EPUB 电子书，自动发送到邮箱。
 
-## 功能特性
+### 功能特性
 
 - 🎬 **多平台支持**：YouTube、B站视频、播客音频
 - 📝 **智能转换**：将视频字幕转换为杂志风格文章
@@ -11,30 +119,28 @@
 - 🔄 **订阅管理**：订阅频道，自动获取更新
 - 🌐 **Web 界面**：Streamlit 构建的简洁管理界面
 
-## 快速开始
+### 快速开始
 
-### 1. 克隆项目
+#### 1. 克隆项目
 
 ```bash
 git clone https://github.com/saitedong/vbook.git
 cd vbook
 ```
 
-### 2. 安装依赖
+#### 2. 安装依赖
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 3. 配置 API
-
-复制配置文件模板：
+#### 3. 配置 API
 
 ```bash
 cp .env.example .env
 ```
 
-编辑 `.env` 文件，填入你的 API Key：
+编辑 `.env` 文件：
 
 ```bash
 # DeepSeek API（文章生成）
@@ -52,7 +158,7 @@ TENCENT_SECRET_KEY=your_secret_key
 RECIPIENT_EMAIL=your_kindle_email@kindle.com
 ```
 
-### 4. 启动 Web 界面
+#### 4. 启动 Web 界面
 
 ```bash
 streamlit run dashboard.py
@@ -60,102 +166,36 @@ streamlit run dashboard.py
 
 访问 http://localhost:8501 开始使用。
 
-## 获取 API Key
+### 获取 API Key
 
-### DeepSeek API
-1. 访问 [DeepSeek 开放平台](https://platform.deepseek.com/)
-2. 注册并创建 API Key
-3. 价格：约 ¥1/百万 tokens
+| API | 获取方式 |
+|-----|---------|
+| DeepSeek | 访问 [平台](https://platform.deepseek.com/) 注册获取 |
+| Gmail 应用密码 | 启用两步验证后在 [安全设置](https://myaccount.google.com/security) 创建 |
+| 腾讯云 ASR | 在 [控制台](https://console.cloud.tencent.com/cam/capi) 获取 |
 
-### Gmail 应用专用密码
-1. 访问 [Google 账户安全设置](https://myaccount.google.com/security)
-2. 启用两步验证
-3. 搜索「应用专用密码」并创建一个
-4. 复制生成的 16 位密码
+### 使用方法
 
-### 腾讯云 ASR（可选，用于播客）
-1. 访问 [腾讯云控制台](https://console.cloud.tencent.com/cam/capi)
-2. 创建 API 密钥
-3. 免费额度：每月 10 小时
+**添加视频**：在 Web 界面粘贴视频链接（支持多个，最多 20 个）
 
-## 使用方法
+**订阅频道**：添加 YouTube/B站频道，自动获取更新
 
-### 添加单个视频
-1. 打开 Web 界面
-2. 进入「添加视频」页面
-3. 粘贴视频链接（支持多个，每行一个，最多 20 个）
-4. 点击添加
+**生成 EPUB**：点击生成按钮，处理完成后自动发送到邮箱
 
-### 订阅频道
-1. 进入「订阅管理」页面
-2. 输入频道链接
-3. 系统会自动获取频道最新视频
-
-### 生成 EPUB
-1. 点击首页的「生成周刊」按钮
-2. 系统会处理所有待处理视频
-3. EPUB 自动发送到配置的邮箱
-
-## 命令行使用
+### 命令行
 
 ```bash
-# 生成周刊
-python main.py run
-
-# 查看订阅列表
-python main.py list
-
-# 查看待处理视频
-python main.py pending
-
-# 添加视频
-python main.py add https://www.youtube.com/watch?v=xxx
+python main.py run      # 生成周刊
+python main.py list     # 查看订阅
+python main.py pending  # 查看待处理
+python main.py add URL  # 添加视频
 ```
 
-## 项目结构
+---
 
-```
-vbook/
-├── dashboard.py        # Web 界面
-├── main.py             # 主程序入口
-├── requirements.txt    # 依赖列表
-├── .env.example        # 配置模板
-├── core/
-│   ├── extractors/     # 视频提取器
-│   │   ├── youtube.py  # YouTube 提取
-│   │   ├── bilibili.py # B站提取
-│   │   └── podcast.py  # 播客提取
-│   ├── article_writer.py   # 文章生成
-│   ├── epub_generator.py   # EPUB 生成
-│   ├── email_sender.py     # 邮件发送
-│   └── subscription.py     # 订阅管理
-└── newsletters/        # 生成的 EPUB 文件
-```
+## Acknowledgments
 
-## 支持的平台
-
-| 平台 | 支持内容 | 字幕来源 |
-|------|---------|---------|
-| YouTube | 视频 | 官方字幕 / 自动生成 |
-| B站 | 视频 | 官方字幕 |
-| 播客 | 音频 | 腾讯云 ASR |
-
-## 常见问题
-
-### 视频没有字幕怎么办？
-系统会自动跳过没有字幕的视频，并在日志中提示。
-
-### 如何发送到 Kindle？
-将 Kindle 邮箱填入 `RECIPIENT_EMAIL`，并确保发件邮箱在 Kindle 的 approved email list 中。
-
-### 支持哪些语言？
-- YouTube：支持所有有字幕的语言
-- B站：支持中文
-- 文章生成：支持中英文
-
-## 致谢
-
-本项目基于 [zarazhangrui/youtube-to-ebook](https://github.com/zarazhangrui/youtube-to-ebook) 的代码和灵感开发，感谢原作者的精彩工作。
+This project is based on [zarazhangrui/youtube-to-ebook](https://github.com/zarazhangrui/youtube-to-ebook). Special thanks to the original author for the inspiration and code.
 
 ## License
 
