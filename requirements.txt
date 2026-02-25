@@ -1,0 +1,16 @@
+# Core dependencies
+yt-dlp
+google-generativeai
+ebooklib
+markdown
+
+# Web dashboard
+streamlit
+
+# Tencent Cloud ASR for podcasts
+tencentcloud-sdk-python
+
+# Utilities
+python-dotenv
+requests
+feedparser
