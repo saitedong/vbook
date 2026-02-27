@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core.extractors import get_manager
 from core.subscription import SubscriptionManager
 from main import run_weekly_digest, add_video, add_subscription
+from core.opml_parser import parse_opml_file, extract_rss_links, validate_opml_content, parse_text_rss_links, batch_add_subscriptions
 
 # 页面配置
 st.set_page_config(
@@ -303,11 +304,11 @@ def show_add_video():
     """添加视频"""
     st.markdown('<p class="section-header">添加视频</p>', unsafe_allow_html=True)
 
-    st.write("粘贴视频链接，每次最多 20 个。支持 YouTube、B站视频链接。")
+    st.write("粘贴视频或播客链接，每次最多 20 个。支持 YouTube、B站视频链接，以及播客 RSS 链接。")
 
     urls_text = st.text_area(
         "视频链接（每行一个，最多 20 个）",
-        placeholder="https://www.youtube.com/watch?v=xxx\nhttps://www.bilibili.com/video/BVxxx\n...",
+        placeholder="https://www.youtube.com/watch?v=xxx\nhttps://www.bilibili.com/video/BVxxx\nhttps://example.com/podcast.rss\nhttps://feeds.listennotes.com/xxx\n...",
         height=200
     )
 
@@ -351,7 +352,7 @@ def show_subscriptions(sub_manager):
 
     # 添加订阅
     with st.expander("添加新订阅"):
-        new_url = st.text_input("频道链接", placeholder="https://www.youtube.com/@channel 或 https://space.bilibili.com/xxx")
+        new_url = st.text_input("频道链接", placeholder="https://www.youtube.com/@channel 或 https://space.bilibili.com/xxx 或 https://example.com/podcast.rss")
         if st.button("添加订阅"):
             if new_url:
                 success = add_subscription(new_url)
@@ -362,6 +363,52 @@ def show_subscriptions(sub_manager):
                     st.warning("该订阅已存在或不支持的链接")
             else:
                 st.warning("请输入链接")
+
+    # 批量导入播客订阅
+    with st.expander("批量导入播客订阅"):
+        st.write("**方式一：上传 OPML 文件**")
+        st.write("从 Readwise Reader、其他播客应用导出的 OPML 文件")
+        uploaded_file = st.file_uploader("选择 OPML 文件", type=['opml', 'xml'])
+
+        if uploaded_file is not None:
+            try:
+                content = uploaded_file.getvalue().decode('utf-8')
+                if validate_opml_content(content):
+                    rss_links = extract_rss_links(content)
+                    if rss_links:
+                        st.info(f"找到 {len(rss_links)} 个播客 RSS 链接")
+                        if st.button("导入所有订阅", key="import_opml"):
+                            results = batch_add_subscriptions(rss_links, add_subscription)
+                            st.success(f"导入完成！成功: {results['added']}, 失败: {results['failed']}, 重复: {results['duplicates']}")
+                            st.rerun()
+                    else:
+                        st.warning("OPML 文件中未找到 RSS 链接")
+                else:
+                    st.error("无效的 OPML 文件格式")
+            except Exception as e:
+                st.error(f"处理 OPML 文件失败: {e}")
+
+        st.write("**方式二：批量粘贴 RSS 链接**")
+        st.write("每行一个 RSS 链接，最多 20 个")
+        batch_text = st.text_area(
+            "批量 RSS 链接",
+            placeholder="https://example.com/podcast1.rss\nhttps://feeds.listennotes.com/xxx\nhttps://example.com/podcast2.rss\n...",
+            height=150
+        )
+
+        if batch_text:
+            rss_links = parse_text_rss_links(batch_text)
+            if rss_links:
+                # 限制最多 20 个
+                if len(rss_links) > 20:
+                    st.warning(f"最多支持 20 个链接，已截取前 20 个")
+                    rss_links = rss_links[:20]
+
+                st.info(f"找到 {len(rss_links)} 个 RSS 链接")
+                if st.button("批量导入链接", key="import_batch"):
+                    results = batch_add_subscriptions(rss_links, add_subscription)
+                    st.success(f"导入完成！成功: {results['added']}, 失败: {results['failed']}, 重复: {results['duplicates']}")
+                    st.rerun()
 
     # 订阅列表
     st.markdown('<p class="section-header">当前订阅</p>', unsafe_allow_html=True)

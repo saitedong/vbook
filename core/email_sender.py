@@ -5,6 +5,8 @@
 import os
 import smtplib
 import json
+import socket
+import ssl
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.base import MIMEBase
@@ -14,6 +16,96 @@ from dotenv import load_dotenv
 import shutil
 
 load_dotenv()
+
+# 代理设置
+HTTP_PROXY = os.getenv('HTTP_PROXY')
+SOCKS_PROXY = os.getenv('SOCKS_PROXY')
+ALL_PROXY = os.getenv('ALL_PROXY')
+
+# 尝试导入 socks 支持
+SOCKS_AVAILABLE = False
+try:
+    import socks
+    SOCKS_AVAILABLE = True
+except ImportError:
+    SOCKS_AVAILABLE = False
+
+def create_proxy_socket():
+    """
+    创建通过代理的 socket
+    返回: socket 对象或 None (如果代理不可用)
+    """
+    proxy_url = SOCKS_PROXY or ALL_PROXY or HTTP_PROXY
+    if not proxy_url:
+        return None
+
+    # 解析代理 URL
+    import re
+    match = re.match(r'(socks5|socks4|http)://([^:]+):(\d+)', proxy_url)
+    if not match:
+        return None
+
+    proxy_type_str, proxy_host, proxy_port = match.groups()
+    proxy_port = int(proxy_port)
+
+    if not SOCKS_AVAILABLE:
+        return None
+
+    # 映射代理类型
+    proxy_type_map = {
+        'socks5': socks.SOCKS5,
+        'socks4': socks.SOCKS4,
+        'http': socks.HTTP
+    }
+
+    proxy_type = proxy_type_map.get(proxy_type_str)
+    if not proxy_type:
+        return None
+
+    # 创建 socket
+    sock = socks.socksocket()
+    sock.set_proxy(proxy_type, proxy_host, proxy_port)
+    return sock
+
+def connect_to_smtp(host: str, port: int, use_ssl: bool = False, timeout: int = 30):
+    """
+    连接到 SMTP 服务器，支持代理
+    返回: (socket 对象, 是否使用代理)
+    """
+    proxy_socket = create_proxy_socket()
+
+    if proxy_socket and SOCKS_AVAILABLE:
+        print(f"  通过代理连接到 {host}:{port}...")
+        try:
+            proxy_socket.settimeout(timeout)
+            proxy_socket.connect((host, port))
+
+            if use_ssl:
+                # 包装为 SSL socket
+                context = ssl.create_default_context()
+                context.check_hostname = False
+                context.verify_mode = ssl.CERT_NONE
+                ssl_socket = context.wrap_socket(proxy_socket, server_hostname=host)
+                return ssl_socket, True
+            else:
+                return proxy_socket, True
+
+        except Exception as e:
+            print(f"  ⚠ 代理连接失败: {e}")
+            # 回退到直接连接
+
+    # 直接连接
+    print(f"  直接连接到 {host}:{port}...")
+    sock = socket.create_connection((host, port), timeout=timeout)
+
+    if use_ssl:
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        ssl_socket = context.wrap_socket(sock, server_hostname=host)
+        return ssl_socket, False
+    else:
+        return sock, False
 
 GMAIL_ADDRESS = os.getenv('GMAIL_ADDRESS')
 GMAIL_APP_PASSWORD = os.getenv('GMAIL_APP_PASSWORD')
@@ -213,6 +305,14 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
 
     if not GMAIL_ADDRESS or not GMAIL_APP_PASSWORD:
         print("  ⚠ Gmail 配置不完整，请检查 .env 文件")
+        print("  必需的配置项:")
+        print("    GMAIL_ADDRESS=你的Gmail邮箱地址")
+        print("    GMAIL_APP_PASSWORD=你的Gmail应用密码")
+        print("  如何获取应用密码:")
+        print("  1. 访问 https://myaccount.google.com/apppasswords")
+        print("  2. 启用两步验证（如果尚未启用）")
+        print("  3. 生成新的应用密码")
+        print("  4. 复制16位密码到 .env 文件")
         return False
 
     recipient = recipient_email or RECIPIENT_EMAIL
@@ -258,9 +358,36 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
     try:
         # 发送邮件
         print("  发送邮件...")
-        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
-            server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
-            server.sendmail(GMAIL_ADDRESS, recipient, msg.as_string())
+
+        # 方法1：首先尝试 SSL (端口 465)
+        try:
+            print("  尝试 SSL 连接 (端口 465)...")
+            print("  尝试 SSL 连接 (端口 465)...")
+            # 使用标准SMTP_SSL连接
+            server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30)
+            with server:
+                server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
+                server.sendmail(GMAIL_ADDRESS, recipient, msg.as_string())
+                print(f"  ✓ SSL 连接成功，邮件已发送")
+
+        except (smtplib.SMTPConnectError, socket.gaierror, socket.timeout, ssl.SSLError,
+                smtplib.SMTPAuthenticationError, smtplib.SMTPException) as ssl_error:
+            print(f"  ⚠ SSL 连接失败: {ssl_error}")
+            print("  尝试 STARTTLS (端口 587)...")
+
+            # 方法2：尝试 STARTTLS (端口 587)
+            try:
+                # 使用标准SMTP连接 + STARTTLS
+                server = smtplib.SMTP("smtp.gmail.com", 587, timeout=30)
+                with server:
+                    server.starttls()
+                    server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
+                    server.sendmail(GMAIL_ADDRESS, recipient, msg.as_string())
+                    print(f"  ✓ STARTTLS 连接成功，邮件已发送")
+
+            except Exception as starttls_error:
+                print(f"  ✗ STARTTLS 连接也失败: {starttls_error}")
+                raise starttls_error  # 重新抛出异常以便外层捕获
 
         print("✓ 周刊发送成功!")
 
@@ -269,6 +396,197 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
 
         return True
 
+    except smtplib.SMTPAuthenticationError as e:
+        print(f"✗ Gmail 认证失败 (错误码: {e.smtp_code})")
+        print(f"  详细错误: {e}")
+        print("  完整堆栈跟踪:")
+        import traceback
+        traceback.print_exc()
+        print("  可能的原因:")
+        print("  1. Gmail 应用密码错误")
+        print("  2. 未启用两步验证")
+        print("  3. 应用密码未正确生成")
+        print("  解决方案:")
+        print("  1. 访问 https://myaccount.google.com/apppasswords")
+        print("  2. 生成新的应用密码")
+        print("  3. 更新 .env 文件中的 GMAIL_APP_PASSWORD")
+        return False
+
+    except (smtplib.SMTPConnectError, socket.gaierror, socket.timeout) as e:
+        print(f"✗ 无法连接到 Gmail SMTP 服务器")
+        print(f"  详细错误: {e}")
+        print("  完整堆栈跟踪:")
+        import traceback
+        traceback.print_exc()
+        print("  可能的原因:")
+        print("  1. 网络连接问题")
+        print("  2. 防火墙阻止了 SMTP 连接")
+        print("  3. 需要配置代理")
+        print("  解决方案:")
+        print("  1. 检查网络连接")
+        print("  2. 尝试使用代理 (配置 HTTP_PROXY 环境变量)")
+        print("  3. 检查 Gmail SMTP 设置: smtp.gmail.com:465")
+        return False
+
+    except ssl.SSLError as e:
+        print(f"✗ SSL/TLS 连接失败")
+        print(f"  详细错误: {e}")
+        print("  完整堆栈跟踪:")
+        import traceback
+        traceback.print_exc()
+        print("  可能的原因:")
+        print("  1. SSL 证书问题")
+        print("  2. Python SSL 库版本问题")
+        print("  解决方案:")
+        print("  1. 更新 Python 和 OpenSSL")
+        print("  2. 尝试使用 STARTTLS (端口 587) 代替 SSL")
+        return False
+
+    except smtplib.SMTPException as e:
+        print(f"✗ SMTP 协议错误")
+        print(f"  详细错误: {e}")
+        print("  完整堆栈跟踪:")
+        import traceback
+        traceback.print_exc()
+        print("  可能的原因:")
+        print("  1. 邮件内容格式问题")
+        print("  2. 附件过大")
+        print("  3. Gmail 发送限制")
+        return False
+
+    except FileNotFoundError as e:
+        print(f"✗ 附件文件不存在")
+        print(f"  文件: {epub_path}")
+        print(f"  详细错误: {e}")
+        print("  完整堆栈跟踪:")
+        import traceback
+        traceback.print_exc()
+        return False
+
     except Exception as e:
         print(f"✗ 发送邮件失败: {e}")
+        print("  完整错误信息:")
+        import traceback
+        traceback.print_exc()
         return False
+
+
+def test_email_configuration():
+    """
+    测试邮件配置是否正确
+    返回: (是否成功, 错误信息)
+    """
+    print("📧 测试邮件配置...")
+    print("=" * 60)
+
+    # 检查环境变量
+    if not GMAIL_ADDRESS:
+        print("✗ GMAIL_ADDRESS 未配置")
+        print("  请在 .env 文件中设置 GMAIL_ADDRESS=your_email@gmail.com")
+        return False, "GMAIL_ADDRESS 未配置"
+
+    if not GMAIL_APP_PASSWORD:
+        print("✗ GMAIL_APP_PASSWORD 未配置")
+        print("  请在 .env 文件中设置 GMAIL_APP_PASSWORD=your_app_password")
+        print("  如何获取应用密码:")
+        print("  1. 访问 https://myaccount.google.com/apppasswords")
+        print("  2. 生成新的应用密码")
+        print("  3. 复制16位密码到 .env 文件")
+        return False, "GMAIL_APP_PASSWORD 未配置"
+
+    if not RECIPIENT_EMAIL:
+        print("⚠ RECIPIENT_EMAIL 未配置，将使用 GMAIL_ADDRESS 作为收件人")
+        recipient = GMAIL_ADDRESS
+    else:
+        recipient = RECIPIENT_EMAIL
+
+    print(f"✓ 邮件地址: {GMAIL_ADDRESS}")
+    print(f"✓ 收件人: {recipient}")
+    print(f"✓ 应用密码: {'已配置' if GMAIL_APP_PASSWORD else '未配置'}")
+
+    # 测试连接
+    print("\n测试 SMTP 连接...")
+    try:
+        # 方法1：首先尝试 SSL (端口 465)
+        try:
+            print("  尝试 SSL 连接 (端口 465)...")
+            # 使用标准SMTP_SSL连接
+            server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15)
+            print(f"  ✓ SSL 连接成功")
+
+            print("  进行身份验证...")
+            server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
+            print("  ✓ Gmail 认证成功")
+
+            print(f"  测试邮件发送权限...")
+            # 发送一个简单的测试邮件
+            test_msg = MIMEText("VBook 邮件配置测试 - 如果收到此邮件，说明配置正确。")
+            test_msg["Subject"] = "VBook 邮件配置测试"
+            test_msg["From"] = GMAIL_ADDRESS
+            test_msg["To"] = recipient
+
+            server.sendmail(GMAIL_ADDRESS, recipient, test_msg.as_string())
+            print(f"  ✓ 测试邮件发送成功")
+            server.quit()
+
+        except (smtplib.SMTPConnectError, socket.gaierror, socket.timeout, ssl.SSLError,
+                smtplib.SMTPAuthenticationError, smtplib.SMTPException) as ssl_error:
+            print(f"  ⚠ SSL 连接失败: {ssl_error}")
+            print("  尝试 STARTTLS 连接 (端口 587)...")
+
+            # 方法2：尝试 STARTTLS (端口 587)
+            print("  尝试 STARTTLS 连接 (端口 587)...")
+            # 使用标准SMTP连接 + STARTTLS
+            server = smtplib.SMTP("smtp.gmail.com", 587, timeout=15)
+            print(f"  ✓ 连接到端口 587")
+            server.starttls()
+            print("  ✓ STARTTLS 协商成功")
+
+            print("  进行身份验证...")
+            server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
+            print("  ✓ Gmail 认证成功")
+
+            print(f"  测试邮件发送权限...")
+            test_msg = MIMEText("VBook 邮件配置测试 - 如果收到此邮件，说明配置正确。")
+            test_msg["Subject"] = "VBook 邮件配置测试"
+            test_msg["From"] = GMAIL_ADDRESS
+            test_msg["To"] = recipient
+
+            server.sendmail(GMAIL_ADDRESS, recipient, test_msg.as_string())
+            print(f"  ✓ 测试邮件发送成功")
+            server.quit()
+
+        print("\n✅ 邮件配置测试通过！")
+        print(f"   测试邮件已发送到 {recipient}")
+        print("   如果未收到邮件，请检查垃圾邮件文件夹")
+
+        return True, "配置测试通过"
+
+    except smtplib.SMTPAuthenticationError as e:
+        print(f"✗ Gmail 认证失败 (错误码: {e.smtp_code})")
+        print("  可能的原因:")
+        print("  1. 应用密码错误")
+        print("  2. 未启用两步验证")
+        print("  3. 应用密码未正确生成")
+        return False, f"Gmail 认证失败: {e}"
+
+    except (smtplib.SMTPConnectError, socket.gaierror, socket.timeout) as e:
+        print(f"✗ 无法连接到 Gmail SMTP 服务器: {e}")
+        print("  可能的原因:")
+        print("  1. 网络连接问题")
+        print("  2. 防火墙阻止了 SMTP 连接")
+        print("  3. 需要配置代理")
+        return False, f"SMTP 连接失败: {e}"
+
+    except ssl.SSLError as e:
+        print(f"✗ SSL/TLS 连接失败: {e}")
+        print("  可能的原因:")
+        print("  1. SSL 证书问题")
+        print("  2. Python SSL 库版本问题")
+        return False, f"SSL 错误: {e}"
+
+    except Exception as e:
+        print(f"✗ 测试失败: {e}")
+        import traceback
+        traceback.print_exc()
+        return False, f"测试失败: {e}"

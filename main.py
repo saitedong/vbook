@@ -12,9 +12,42 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.extractors import get_manager, VideoInfo
 from core.article_writer import get_writer
 from core.epub_generator import create_epub
-from core.email_sender import send_newsletter
+from core.email_sender import send_newsletter, test_email_configuration, RECIPIENT_EMAIL
 from core.subscription import SubscriptionManager
 
+
+def get_download_folder() -> str:
+    """
+    获取用户下载文件夹路径
+    跨平台支持: macOS, Windows, Linux
+    """
+    import os
+    import platform
+
+    system = platform.system()
+
+    if system == "Windows":
+        # Windows: 使用 USERPROFILE 环境变量
+        user_profile = os.environ.get("USERPROFILE", "")
+        if user_profile:
+            download_folder = os.path.join(user_profile, "Downloads")
+            if os.path.exists(download_folder):
+                return download_folder
+    elif system == "Darwin":  # macOS
+        # macOS: ~/Downloads
+        home = os.path.expanduser("~")
+        download_folder = os.path.join(home, "Downloads")
+        if os.path.exists(download_folder):
+            return download_folder
+    else:  # Linux 或其他 Unix-like 系统
+        home = os.path.expanduser("~")
+        download_folder = os.path.join(home, "Downloads")
+        if os.path.exists(download_folder):
+            return download_folder
+
+    # 如果找不到下载文件夹，使用当前目录
+    print(f"⚠ 未找到下载文件夹，使用当前目录: {os.getcwd()}")
+    return os.getcwd()
 
 def run_weekly_digest():
     """
@@ -23,19 +56,19 @@ def run_weekly_digest():
     print("=" * 60)
     print("  VBOOK - WEEKLY DIGEST GENERATOR")
     print("=" * 60)
-
+    
     # 初始化
     extractor_manager = get_manager()
     article_writer = get_writer()
     sub_manager = SubscriptionManager()
-
+    
     print(f"  已处理视频: {sub_manager.get_processed_count()} 个")
     print(f"  订阅频道: {len(sub_manager.get_subscriptions())} 个")
     print(f"  待处理视频: {len(sub_manager.get_pending_videos())} 个")
-
+    
     # 收集所有待处理的视频
     all_videos: list[VideoInfo] = []
-
+    
     # 1. 从订阅频道获取新视频
     print("\n📺 STEP 1: 获取订阅频道新视频...\n")
     for sub in sub_manager.get_subscriptions():
@@ -48,7 +81,7 @@ def run_weekly_digest():
                     all_videos.append(video)
         except Exception as e:
             print(f"  ⚠ 获取失败: {e}")
-
+    
     # 2. 添加手动提交的视频
     print("\n📝 STEP 2: 处理手动添加的视频...\n")
     for url in sub_manager.get_pending_videos():
@@ -62,18 +95,18 @@ def run_weekly_digest():
                 print(f"  ⚠ 视频没有字幕，跳过: {video.title}")
         except Exception as e:
             print(f"  ⚠ 处理失败: {e}")
-
+    
     if not all_videos:
         print("\n没有新视频需要处理。")
         print("=" * 60)
         return None
-
+    
     print(f"\n  → 共 {len(all_videos)} 个新视频待处理\n")
-
+    
     # 3. 提取字幕
     print("\n🎬 STEP 3: 提取字幕...\n")
     videos_with_transcripts = []
-
+    
     for video in all_videos:
         if video.transcript:
             # 已经有字幕的（手动添加的视频）
@@ -87,49 +120,105 @@ def run_weekly_digest():
                 print(f"  ✓ 字幕提取成功")
             else:
                 print(f"  ⚠ 该视频没有可用字幕，跳过")
-
+    
     if not videos_with_transcripts:
         print("\n没有视频有可用字幕。")
         return None
-
+    
     print(f"\n  → {len(videos_with_transcripts)} 个视频有字幕\n")
-
+    
     # 4. 生成文章
-    print("\n✍️ STEP 4: 生成文章 (Gemini)...\n")
+    print("\n✍️ STEP 4: 生成文章 (DeepSeek)...\n")
     articles = article_writer.write_articles(videos_with_transcripts)
-
+    
     if not articles:
         print("\n文章生成失败。")
+        # 诊断每个视频
+        print("诊断失败原因:")
+        for i, video in enumerate(videos_with_transcripts, 1):
+            print(f"\n  {i}. {video.title[:60]}...")
+            print(f"     频道: {video.channel}")
+            print(f"     转录长度: {len(video.transcript) if video.transcript else 0} 字符")
+            if not video.transcript:
+                print(f"     ⚠ 无转录文本")
+            else:
+                # 尝试单独生成以获取更多错误信息
+                print(f"     尝试单独生成文章...")
+                try:
+                    result = article_writer.write_article(video)
+                    if result:
+                        if isinstance(result, str):
+                            # 单个文章字符串
+                            print(f"     ✓ 单独生成成功 ({len(result)} 字符)")
+                        elif isinstance(result, list):
+                            # 多个文章字符串（转录被分割）
+                            total_chars = sum(len(article) for article in result)
+                            print(f"     ✓ 单独生成成功 ({len(result)} 个部分, 共 {total_chars} 字符)")
+                        else:
+                            print(f"     ✓ 单独生成成功 (未知类型)")
+                    else:
+                        print(f"     ✗ 单独生成失败")
+                except Exception as e:
+                    print(f"     ✗ 异常: {e}")
         return None
-
+    
     # 5. 生成 EPUB
     print("\n📚 STEP 5: 生成 EPUB...\n")
     epub_path = create_epub(articles)
-
+    print(f"  EPUB 文件路径: {epub_path}")
+    print(f"  EPUB 文件存在: {os.path.exists(epub_path)}")
+    if os.path.exists(epub_path):
+        print(f"  EPUB 文件大小: {os.path.getsize(epub_path)} bytes")
+    
     # 6. 发送邮件
     print("\n📧 STEP 6: 发送邮件...\n")
+    print(f"  文章数量: {len(articles)}")
+    print(f"  收件人: {RECIPIENT_EMAIL}")
     success = send_newsletter(articles, epub_path)
-
+    
     # 7. 更新状态
     if success:
         for video in videos_with_transcripts:
             sub_manager.mark_processed(video)
         sub_manager.clear_pending()
         print(f"\n  ✓ 已标记 {len(videos_with_transcripts)} 个视频为已处理")
-
-    # 清理临时 EPUB 文件
-    try:
-        os.remove(epub_path)
-    except:
-        pass
-
+    
+        # 清理临时 EPUB 文件（只在成功时）
+        try:
+            os.remove(epub_path)
+            print(f"  ✓ 已清理临时 EPUB 文件")
+        except:
+            pass
+    else:
+        print(f"\n  ⚠ 邮件发送失败")
+        print("  正在将 EPUB 文件保存到下载文件夹...")
+    
+        try:
+            # 获取下载文件夹路径
+            download_folder = get_download_folder()
+            # 生成新的文件名，包含时间戳
+            import datetime
+            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename = f"vbook_newsletter_{timestamp}.epub"
+            destination = os.path.join(download_folder, filename)
+    
+            # 复制文件到下载文件夹
+            import shutil
+            shutil.copy(epub_path, destination)
+            print(f"  ✓ EPUB 文件已保存到: {destination}")
+            print(f"    原始文件: {epub_path}")
+    
+        except Exception as e:
+            print(f"  ⚠ 无法保存到下载文件夹: {e}")
+            print(f"  EPUB 文件保留在: {epub_path}")
+    
     print("\n" + "=" * 60)
     print("  完成!")
     print("=" * 60)
-
+    
     return articles
-
-
+    
+    
 def add_video(url: str) -> bool:
     """
     添加单个视频到待处理列表
@@ -211,8 +300,8 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="VBook - 视频转电子书")
     parser.add_argument('command', nargs='?', default='run',
-                        choices=['run', 'list', 'pending', 'add'],
-                        help='命令: run=生成周刊, list=列出订阅, pending=列出待处理, add=添加视频')
+                        choices=['run', 'list', 'pending', 'add', 'test-email'],
+                        help='命令: run=生成周刊, list=列出订阅, pending=列出待处理, add=添加视频, test-email=测试邮件配置')
     parser.add_argument('url', nargs='?', help='视频URL (用于 add 命令)')
 
     args = parser.parse_args()
@@ -228,3 +317,11 @@ if __name__ == "__main__":
             add_video(args.url)
         else:
             print("请提供视频URL")
+    elif args.command == 'test-email':
+        print("测试邮件配置...")
+        print("=" * 60)
+        success, message = test_email_configuration()
+        if success:
+            print("\n✅ 邮件配置测试成功！")
+        else:
+            print(f"\n❌ 邮件配置测试失败: {message}")

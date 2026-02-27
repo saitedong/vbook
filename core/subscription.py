@@ -78,7 +78,7 @@ class SubscriptionManager:
             return 'youtube'
         elif 'bilibili.com' in url or 'b23.tv' in url:
             return 'bilibili'
-        elif any(p in url for p in ['.rss', '.xml', 'podcast', 'anchor.fm', 'buzzsprout']):
+        elif any(p in url for p in ['.rss', '.xml', 'podcast', 'anchor.fm', 'buzzsprout', 'listennotes']):
             return 'podcast'
         return 'unknown'
 

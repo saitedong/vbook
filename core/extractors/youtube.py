@@ -27,12 +27,37 @@ class YouTubeExtractor(BaseExtractor):
 
     def can_handle(self, url: str) -> bool:
         """判断是否为 YouTube 链接"""
-        return any(re.search(p, url) for p in self.PATTERNS)
+        # 检查域名
+        if 'youtube.com' not in url and 'youtu.be' not in url:
+            return False
+
+        # 尝试提取视频ID，如果有视频ID或者是频道链接，则返回True
+        video_id = self._get_video_id(url)
+        if video_id:
+            return True
+
+        # 检查是否是频道链接（使用原始模式匹配）
+        return any(re.search(p, url) for p in self.PATTERNS[1:])  # 跳过第一个视频ID模式
 
     def _get_video_id(self, url: str) -> Optional[str]:
         """从 URL 中提取视频 ID"""
-        match = re.search(r'(?:youtube\.com/watch\?v=|youtu\.be/)([a-zA-Z0-9_-]{11})', url)
-        return match.group(1) if match else None
+        # 匹配 youtu.be/VIDEO_ID 格式
+        match = re.search(r'youtu\.be/([a-zA-Z0-9_-]{11})', url)
+        if match:
+            return match.group(1)
+
+        # 匹配 youtube.com/watch?v=VIDEO_ID 格式（v参数可以在任意位置）
+        # 首先查找 v= 参数
+        match = re.search(r'[?&]v=([a-zA-Z0-9_-]{11})', url)
+        if match:
+            return match.group(1)
+
+        # 尝试其他可能的参数名
+        match = re.search(r'[?&]vi?=([a-zA-Z0-9_-]{11})', url)
+        if match:
+            return match.group(1)
+
+        return None
 
     def _run_yt_dlp(self, url: str, extra_args: list = None) -> dict:
         """运行 yt-dlp 命令"""
