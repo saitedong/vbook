@@ -14,6 +14,7 @@ from core.article_writer import get_writer
 from core.epub_generator import create_epub
 from core.email_sender import send_newsletter, test_email_configuration, RECIPIENT_EMAIL
 from core.subscription import SubscriptionManager
+from core.md_generator import generate_md_files_for_articles
 
 
 def get_download_folder() -> str:
@@ -89,8 +90,9 @@ def run_weekly_digest():
         try:
             video = extractor_manager.extract(url)
             if video and video.transcript:
-                if not sub_manager.is_processed(video.id):
-                    all_videos.append(video)
+                # 对于手动添加的视频，不检查是否已处理，强制重新生成
+                all_videos.append(video)
+                print(f"  ✓ 已添加（强制重新生成）")
             elif video:
                 print(f"  ⚠ 视频没有字幕，跳过: {video.title}")
         except Exception as e:
@@ -162,19 +164,43 @@ def run_weekly_digest():
                     print(f"     ✗ 异常: {e}")
         return None
     
-    # 5. 生成 EPUB
-    print("\n📚 STEP 5: 生成 EPUB...\n")
+    # 5. 为文章添加视频ID信息
+    print("\n📝 STEP 5: 增强文章数据...\n")
+
+    # 创建URL到VideoInfo的映射以获取video_id
+    videos_by_url = {video.url: video for video in videos_with_transcripts}
+
+    # 为每篇文章添加video_id
+    enhanced_articles = []
+    for article in articles:
+        enhanced_article = article.copy()
+        video_info = videos_by_url.get(article['url'])
+        if video_info:
+            enhanced_article['video_id'] = video_info.id
+        enhanced_articles.append(enhanced_article)
+
+    articles = enhanced_articles
+    print(f"  ✓ 为 {len(articles)} 篇文章添加了视频ID")
+
+    # 6. 生成MD文件
+    print("\n📄 STEP 6: 生成Markdown文件...\n")
+    md_files = generate_md_files_for_articles(articles)
+    print(f"  ✓ 生成 {len(md_files)} 个MD文件")
+
+    # 7. 生成 EPUB
+    print("\n📚 STEP 7: 生成 EPUB...\n")
     epub_path = create_epub(articles)
     print(f"  EPUB 文件路径: {epub_path}")
     print(f"  EPUB 文件存在: {os.path.exists(epub_path)}")
     if os.path.exists(epub_path):
         print(f"  EPUB 文件大小: {os.path.getsize(epub_path)} bytes")
     
-    # 6. 发送邮件
-    print("\n📧 STEP 6: 发送邮件...\n")
+    # 8. 发送邮件
+    print("\n📧 STEP 8: 发送邮件...\n")
     print(f"  文章数量: {len(articles)}")
+    print(f"  Markdown文件: {len(md_files)} 个")
     print(f"  收件人: {RECIPIENT_EMAIL}")
-    success = send_newsletter(articles, epub_path)
+    success = send_newsletter(articles, epub_path, md_files=md_files)
     
     # 7. 更新状态
     if success:

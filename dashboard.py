@@ -14,6 +14,8 @@ from core.extractors import get_manager
 from core.subscription import SubscriptionManager
 from main import run_weekly_digest, add_video, add_subscription
 from core.opml_parser import parse_opml_file, extract_rss_links, validate_opml_content, parse_text_rss_links, batch_add_subscriptions
+from core.obsidian_integration import validate_obsidian_config, send_to_obsidian
+from core.md_generator import generate_md_files_for_articles
 
 # 页面配置
 st.set_page_config(
@@ -200,7 +202,11 @@ def save_env_config(config: dict):
         f.write(f"TENCENT_SECRET_KEY={config.get('TENCENT_SECRET_KEY', '')}\n\n")
 
         f.write("# 收件邮箱 (EPUB 发送目标)\n")
-        f.write(f"RECIPIENT_EMAIL={config.get('RECIPIENT_EMAIL', '')}\n")
+        f.write(f"RECIPIENT_EMAIL={config.get('RECIPIENT_EMAIL', '')}\n\n")
+
+        f.write("# Obsidian 配置\n")
+        f.write(f"OBSIDIAN_VAULT_PATH={config.get('OBSIDIAN_VAULT_PATH', '')}\n")
+        f.write(f"OBSIDIAN_FOLDER_NAME={config.get('OBSIDIAN_FOLDER_NAME', 'VBook')}\n")
 
 
 def main():
@@ -213,7 +219,7 @@ def main():
 
     # 侧边栏
     st.sidebar.title("导航")
-    page = st.sidebar.radio("", ["首页", "添加视频", "订阅管理", "设置", "历史归档"])
+    page = st.sidebar.radio("导航菜单", ["首页", "添加视频", "订阅管理", "设置", "历史归档"])
 
     if page == "首页":
         show_home(sub_manager)
@@ -225,6 +231,30 @@ def main():
         show_settings()
     elif page == "历史归档":
         show_archive()
+
+
+def get_markdown_files():
+    """获取最近生成的Markdown文件列表"""
+    import glob
+    md_dir = os.path.join(os.path.dirname(__file__), 'newsletters', 'markdown')
+    if not os.path.exists(md_dir):
+        return []
+
+    md_files = glob.glob(os.path.join(md_dir, '*.md'))
+    # 按修改时间排序，最新的在前
+    md_files.sort(key=os.path.getmtime, reverse=True)
+    return md_files
+
+
+def test_obsidian_configuration():
+    """测试Obsidian配置"""
+    config = validate_obsidian_config()
+    if config['valid']:
+        st.success(config['message'])
+        return True
+    else:
+        st.error(config['message'])
+        return False
 
 
 def show_home(sub_manager):
@@ -298,6 +328,33 @@ def show_home(sub_manager):
             st.write(f"... 还有 {len(pending) - 10} 个")
     else:
         st.write("暂无待处理视频")
+
+    # Obsidian 集成
+    st.markdown('<p class="section-header">Obsidian 集成</p>', unsafe_allow_html=True)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        if st.button("测试 Obsidian 配置", use_container_width=True):
+            with st.spinner("测试配置中..."):
+                test_obsidian_configuration()
+
+    with col2:
+        # 获取Markdown文件
+        md_files = get_markdown_files()
+        if md_files:
+            latest_count = min(5, len(md_files))
+            if st.button(f"发送最近 {latest_count} 个MD文件到 Obsidian", use_container_width=True):
+                with st.spinner(f"正在发送 {latest_count} 个文件到 Obsidian..."):
+                    files_to_send = md_files[:latest_count]
+                    result = send_to_obsidian(files_to_send)
+                    if result['success'] > 0:
+                        st.success(f"成功发送 {result['success']} 个文件到 Obsidian")
+                        if result['failed'] > 0:
+                            st.warning(f"失败 {result['failed']} 个文件")
+                    else:
+                        st.error(f"发送失败: {result.get('error', '未知错误')}")
+        else:
+            st.info("暂无Markdown文件，请先生成周刊")
 
 
 def show_add_video():
@@ -455,6 +512,12 @@ def show_settings():
         st.markdown("#### 收件邮箱")
         recipient = st.text_input("EPUB 发送目标邮箱", value=config.get('RECIPIENT_EMAIL', ''))
 
+        st.markdown("#### Obsidian 集成")
+        obsidian_vault = st.text_input("Obsidian Vault 路径", value=config.get('OBSIDIAN_VAULT_PATH', ''),
+                                       help="您的 Obsidian 库的完整路径，例如：/Users/username/Documents/Obsidian")
+        obsidian_folder = st.text_input("Obsidian 文件夹名称", value=config.get('OBSIDIAN_FOLDER_NAME', 'VBook'),
+                                       help="在 Obsidian 库中保存文件的文件夹名称")
+
         submitted = st.form_submit_button("保存设置", type="primary")
 
         if submitted:
@@ -464,7 +527,9 @@ def show_settings():
                 'GMAIL_APP_PASSWORD': gmail_password,
                 'TENCENT_SECRET_ID': tencent_id,
                 'TENCENT_SECRET_KEY': tencent_key,
-                'RECIPIENT_EMAIL': recipient
+                'RECIPIENT_EMAIL': recipient,
+                'OBSIDIAN_VAULT_PATH': obsidian_vault,
+                'OBSIDIAN_FOLDER_NAME': obsidian_folder
             }
             save_env_config(new_config)
             st.success("设置已保存！")

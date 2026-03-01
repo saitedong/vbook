@@ -44,6 +44,7 @@ processed.json
 newsletters/*.epub
 newsletters/*.html
 newsletters/*.json
+newsletters/markdown/*.md
 
 # Keep directory structure
 !newsletters/.gitkeep

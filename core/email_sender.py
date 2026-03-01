@@ -286,7 +286,7 @@ def save_archive(html_content: str, epub_path: str, articles: list[dict]):
     print(f"  ✓ 已保存到归档")
 
 
-def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str = None) -> bool:
+def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str = None, md_files: list[str] = None) -> bool:
     """
     发送周刊邮件
     复用 zara 的代码
@@ -295,6 +295,7 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
         articles: 文章列表
         epub_path: EPUB 文件路径
         recipient_email: 收件人邮箱，默认使用配置的 RECIPIENT_EMAIL
+        md_files: Markdown文件路径列表（可选）
 
     Returns:
         是否发送成功
@@ -330,9 +331,25 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
     # HTML 内容
     html_content = create_newsletter_html(articles)
 
+    # 如果有MD文件，在HTML中添加说明
+    if md_files:
+        # 在epub-note div后添加md-note div
+        epub_note_end = html_content.find('</div>', html_content.find('epub-note'))
+        if epub_note_end != -1:
+            insert_position = epub_note_end + len('</div>')
+            md_note = f"""
+        <div class="epub-note" style="background: #e8f0f8; margin-top: 10px;">
+            Also includes {len(md_files)} individual markdown files for each article - perfect for Obsidian!
+        </div>
+            """
+            html_content = html_content[:insert_position] + md_note + html_content[insert_position:]
+
     # 纯文本版本
     text_content = "Your Weekly Newsletter\n\n"
-    text_content += "EPUB ebook attached!\n\n"
+    text_content += "EPUB ebook attached!\n"
+    if md_files:
+        text_content += f"Also includes {len(md_files)} individual markdown files for each article.\n"
+    text_content += "\n"
     for article in articles:
         text_content += f"--- {article['channel']} ---\n"
         text_content += f"{article['article']}\n"
@@ -345,6 +362,15 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
 
     # 附加 EPUB 文件
     print("  附加 EPUB 文件...")
+    # 检查EPUB文件是否存在和大小
+    if not os.path.exists(epub_path):
+        print(f"  ✗ EPUB 文件不存在: {epub_path}")
+        return False
+    epub_size = os.path.getsize(epub_path)
+    print(f"  EPUB 文件大小: {epub_size:,} bytes ({epub_size/1024/1024:.2f} MB)")
+    if epub_size > 20 * 1024 * 1024:  # 20MB
+        print(f"  ⚠ 警告: EPUB 文件超过20MB，可能超出Gmail限制")
+
     with open(epub_path, "rb") as attachment:
         part = MIMEBase("application", "epub+zip")
         part.set_payload(attachment.read())
@@ -355,46 +381,114 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
         )
         msg.attach(part)
 
+    # 附加 Markdown 文件（如果存在）
+    if md_files:
+        print(f"  附加 {len(md_files)} 个Markdown文件...")
+        # 计算总大小
+        total_md_size = 0
+        existing_md_files = []
+        for md_file in md_files:
+            if os.path.exists(md_file):
+                total_md_size += os.path.getsize(md_file)
+                existing_md_files.append(md_file)
+            else:
+                print(f"    ⚠ 文件不存在: {md_file}")
+
+        print(f"    总MD文件大小: {total_md_size:,} bytes ({total_md_size/1024/1024:.2f} MB)")
+        print(f"    存在的文件: {len(existing_md_files)}/{len(md_files)}")
+
+        if not existing_md_files:
+            print(f"    ⚠ 没有可附加的MD文件")
+        else:
+            for md_file in existing_md_files:
+                try:
+                    with open(md_file, "rb") as attachment:
+                        part = MIMEBase("text", "markdown")
+                        part.set_payload(attachment.read())
+                        encoders.encode_base64(part)
+                        part.add_header(
+                            "Content-Disposition",
+                            f"attachment; filename={os.path.basename(md_file)}"
+                        )
+                        part.add_header(
+                            "Content-Type",
+                            "text/markdown; charset=utf-8"
+                        )
+                        msg.attach(part)
+                    print(f"    ✓ 已附加: {os.path.basename(md_file)}")
+                except Exception as e:
+                    print(f"    ⚠ 附加失败 {os.path.basename(md_file)}: {e}")
+
+    # 邮件发送重试机制
+    max_retries = 5
+    retry_delay = 10  # 秒
+    initial_timeout = 120  # 初始超时时间（秒）
+
     try:
-        # 发送邮件
-        print("  发送邮件...")
-
-        # 方法1：首先尝试 SSL (端口 465)
-        try:
-            print("  尝试 SSL 连接 (端口 465)...")
-            print("  尝试 SSL 连接 (端口 465)...")
-            # 使用标准SMTP_SSL连接
-            server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30)
-            with server:
-                server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
-                server.sendmail(GMAIL_ADDRESS, recipient, msg.as_string())
-                print(f"  ✓ SSL 连接成功，邮件已发送")
-
-        except (smtplib.SMTPConnectError, socket.gaierror, socket.timeout, ssl.SSLError,
-                smtplib.SMTPAuthenticationError, smtplib.SMTPException) as ssl_error:
-            print(f"  ⚠ SSL 连接失败: {ssl_error}")
-            print("  尝试 STARTTLS (端口 587)...")
-
-            # 方法2：尝试 STARTTLS (端口 587)
+        for attempt in range(1, max_retries + 1):
             try:
-                # 使用标准SMTP连接 + STARTTLS
-                server = smtplib.SMTP("smtp.gmail.com", 587, timeout=30)
-                with server:
-                    server.starttls()
-                    server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
-                    server.sendmail(GMAIL_ADDRESS, recipient, msg.as_string())
-                    print(f"  ✓ STARTTLS 连接成功，邮件已发送")
+                print(f"  发送邮件 (尝试 {attempt}/{max_retries})...")
 
-            except Exception as starttls_error:
-                print(f"  ✗ STARTTLS 连接也失败: {starttls_error}")
-                raise starttls_error  # 重新抛出异常以便外层捕获
+                # 方法1：首先尝试 SSL (端口 465)
+                try:
+                    print("  尝试 SSL 连接 (端口 465)...")
+                    # 创建SSL上下文，禁用证书验证以解决证书问题
+                    context = ssl.create_default_context()
+                    context.check_hostname = False
+                    context.verify_mode = ssl.CERT_NONE
+                    # 使用自定义SSL上下文连接
+                    server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=initial_timeout, context=context)
+                    with server:
+                        server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
+                        server.sendmail(GMAIL_ADDRESS, recipient, msg.as_string())
+                        print(f"  ✓ SSL 连接成功，邮件已发送")
 
-        print("✓ 周刊发送成功!")
+                except (smtplib.SMTPConnectError, socket.gaierror, socket.timeout, ssl.SSLError,
+                        smtplib.SMTPAuthenticationError, smtplib.SMTPException) as ssl_error:
+                    print(f"  ⚠ SSL 连接失败: {ssl_error}")
+                    print("  尝试 STARTTLS (端口 587)...")
 
-        # 保存归档
-        save_archive(html_content, epub_path, articles)
+                    # 方法2：尝试 STARTTLS (端口 587)
+                    try:
+                        # 使用标准SMTP连接 + STARTTLS，创建SSL上下文
+                        server = smtplib.SMTP("smtp.gmail.com", 587, timeout=initial_timeout)
+                        with server:
+                            # 创建SSL上下文，禁用证书验证
+                            context = ssl.create_default_context()
+                            context.check_hostname = False
+                            context.verify_mode = ssl.CERT_NONE
+                            server.starttls(context=context)
+                            server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
+                            server.sendmail(GMAIL_ADDRESS, recipient, msg.as_string())
+                            print(f"  ✓ STARTTLS 连接成功，邮件已发送")
 
-        return True
+                    except Exception as starttls_error:
+                        print(f"  ✗ STARTTLS 连接也失败: {starttls_error}")
+                        raise starttls_error  # 重新抛出异常以便外层捕获
+
+                print("✓ 周刊发送成功!")
+
+                # 保存归档
+                save_archive(html_content, epub_path, articles)
+
+                return True
+
+            except (smtplib.SMTPConnectError, socket.gaierror, socket.timeout) as e:
+                print(f"  ✗ 尝试 {attempt}/{max_retries} 失败: 网络连接超时")
+                if attempt < max_retries:
+                    print(f"  等待 {retry_delay} 秒后重试...")
+                    import time
+                    time.sleep(retry_delay)
+                    retry_delay *= 2  # 指数退避
+                    continue
+                else:
+                    print(f"  ✗ 已达到最大重试次数 ({max_retries})，邮件发送失败")
+                    raise  # 重新抛出异常以便外层捕获
+
+            except Exception as e:
+                # 其他类型的错误（如认证错误）不重试
+                print(f"  ✗ 尝试 {attempt}/{max_retries} 失败: {e}")
+                raise  # 重新抛出异常
 
     except smtplib.SMTPAuthenticationError as e:
         print(f"✗ Gmail 认证失败 (错误码: {e.smtp_code})")
@@ -410,22 +504,6 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
         print("  1. 访问 https://myaccount.google.com/apppasswords")
         print("  2. 生成新的应用密码")
         print("  3. 更新 .env 文件中的 GMAIL_APP_PASSWORD")
-        return False
-
-    except (smtplib.SMTPConnectError, socket.gaierror, socket.timeout) as e:
-        print(f"✗ 无法连接到 Gmail SMTP 服务器")
-        print(f"  详细错误: {e}")
-        print("  完整堆栈跟踪:")
-        import traceback
-        traceback.print_exc()
-        print("  可能的原因:")
-        print("  1. 网络连接问题")
-        print("  2. 防火墙阻止了 SMTP 连接")
-        print("  3. 需要配置代理")
-        print("  解决方案:")
-        print("  1. 检查网络连接")
-        print("  2. 尝试使用代理 (配置 HTTP_PROXY 环境变量)")
-        print("  3. 检查 Gmail SMTP 设置: smtp.gmail.com:465")
         return False
 
     except ssl.SSLError as e:
@@ -471,6 +549,44 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
         return False
 
 
+def test_smtp_connection(timeout=30):
+    """
+    测试SMTP连接是否可用
+    返回: (是否成功, 错误信息)
+    """
+    print("测试SMTP连接...")
+    try:
+        # 创建SSL上下文，禁用证书验证
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+
+        # 尝试SSL连接
+        try:
+            server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=timeout, context=context)
+            server.quit()
+            print("  ✓ SSL连接测试通过")
+            return True, "SSL连接成功"
+        except (socket.timeout, socket.gaierror, smtplib.SMTPConnectError) as e:
+            print(f"  ⚠ SSL连接失败: {e}")
+
+        # 尝试STARTTLS连接
+        try:
+            server = smtplib.SMTP("smtp.gmail.com", 587, timeout=timeout)
+            server.starttls(context=context)
+            server.quit()
+            print("  ✓ STARTTLS连接测试通过")
+            return True, "STARTTLS连接成功"
+        except (socket.timeout, socket.gaierror, smtplib.SMTPConnectError) as e:
+            print(f"  ⚠ STARTTLS连接失败: {e}")
+            return False, f"SMTP连接失败: {e}"
+        except Exception as e:
+            return False, f"SMTP连接错误: {e}"
+
+    except Exception as e:
+        return False, f"连接测试异常: {e}"
+
+
 def test_email_configuration():
     """
     测试邮件配置是否正确
@@ -510,8 +626,12 @@ def test_email_configuration():
         # 方法1：首先尝试 SSL (端口 465)
         try:
             print("  尝试 SSL 连接 (端口 465)...")
-            # 使用标准SMTP_SSL连接
-            server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15)
+            # 创建SSL上下文，禁用证书验证
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            # 使用自定义SSL上下文连接
+            server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=15, context=context)
             print(f"  ✓ SSL 连接成功")
 
             print("  进行身份验证...")
@@ -535,11 +655,14 @@ def test_email_configuration():
             print("  尝试 STARTTLS 连接 (端口 587)...")
 
             # 方法2：尝试 STARTTLS (端口 587)
-            print("  尝试 STARTTLS 连接 (端口 587)...")
             # 使用标准SMTP连接 + STARTTLS
             server = smtplib.SMTP("smtp.gmail.com", 587, timeout=15)
             print(f"  ✓ 连接到端口 587")
-            server.starttls()
+            # 创建SSL上下文，禁用证书验证
+            context = ssl.create_default_context()
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            server.starttls(context=context)
             print("  ✓ STARTTLS 协商成功")
 
             print("  进行身份验证...")

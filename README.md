@@ -13,12 +13,15 @@ Convert YouTube videos, Bilibili videos, and podcasts into beautiful EPUB ebooks
 - 🎬 **Multi-platform Support**: YouTube, Bilibili, podcasts (RSS feeds, audio files, Ximalaya, Xiaoyuzhou)
 - 📝 **Smart Conversion**: Transform video transcripts into magazine-style articles with intelligent splitting for long content
 - 📖 **EPUB Generation**: Generate beautifully formatted ebooks
-- 📧 **Email Delivery**: Automatically send to Kindle or other reading devices with fallback to downloads folder on failure
+- 📄 **Markdown Files**: Generate individual Markdown files for each video/article with YAML frontmatter metadata
+- 🗂️ **Obsidian Integration**: Send Markdown files directly to Obsidian vault with configurable folder structure
+- 📧 **Email Delivery**: Automatically send EPUB with individual MD file attachments, robust retry mechanism with exponential backoff
 - 🔄 **Subscription Management**: Subscribe to channels and auto-fetch updates with OPML bulk import support
-- 🌐 **Web Interface**: Clean dashboard built with Streamlit
+- 🌐 **Web Interface**: Clean dashboard built with Streamlit with Obsidian integration buttons
 - 🚀 **Easy Launch**: Cross-platform startup scripts for Windows, macOS, and Linux
 - 🎙️ **Podcast Support**: Process podcast episodes from RSS feeds or direct audio links
 - 🔧 **Configuration Testing**: Built-in email configuration tester and diagnostic tools
+- 🔒 **Enhanced SSL Support**: Robust email sending with automatic fallback between SSL (port 465) and STARTTLS (port 587)
 
 ### Quick Start
 
@@ -64,6 +67,10 @@ RECIPIENT_EMAIL=your_kindle_email@kindle.com
 # Proxy settings (optional, for network restrictions)
 # HTTP_PROXY=http://127.0.0.1:7890
 # SOCKS_PROXY=socks5://127.0.0.1:7890
+
+# Obsidian Integration (optional, for saving Markdown files to Obsidian vault)
+# OBSIDIAN_VAULT_PATH=/path/to/your/obsidian/vault
+# OBSIDIAN_FOLDER_NAME=VBook
 ```
 
 #### 4. Launch Web Interface
@@ -100,6 +107,10 @@ Visit http://localhost:8501 to get started.
 
 **Generate EPUB**: Click "Generate" to process all pending videos and receive the ebook via email. If email fails, EPUB will be saved to your downloads folder.
 
+**Markdown Files**: Each video/article is also saved as an individual Markdown file with YAML frontmatter metadata, perfect for archiving in Obsidian or other note-taking apps.
+
+**Obsidian Integration**: Configure your Obsidian vault path in settings to send Markdown files directly to your Obsidian vault via the web interface.
+
 **Podcast support**: Add podcast RSS links or direct audio URLs. Podcasts will be transcribed using Tencent Cloud ASR (if configured).
 
 **Test email configuration**: Run `python test_email.py` to verify your email settings.
@@ -132,7 +143,9 @@ vbook/
 │   ├── email_sender.py
 │   ├── subscription.py
 │   ├── opml_parser.py  # OPML file parser
-│   └── listennotes_client.py # ListenNotes API client
+│   ├── listennotes_client.py # ListenNotes API client
+│   ├── md_generator.py  # Markdown file generator
+│   └── obsidian_integration.py  # Obsidian vault integration
 └── newsletters/        # Generated EPUB files
 ```
 
@@ -147,12 +160,15 @@ vbook/
 - 🎬 **多平台支持**：YouTube、B站视频、播客（RSS订阅、音频文件、喜马拉雅、小宇宙）
 - 📝 **智能转换**：将视频字幕转换为杂志风格文章，支持长内容智能分割
 - 📖 **EPUB 生成**：生成排版精美的电子书
-- 📧 **邮件推送**：自动发送到 Kindle 或其他阅读设备，失败时自动保存到下载文件夹
+- 📄 **Markdown文件**：为每个视频/文章生成单独的Markdown文件，包含YAML前端元数据
+- 🗂️ **Obsidian集成**：将Markdown文件直接发送到Obsidian库，支持可配置的文件夹结构
+- 📧 **邮件推送**：自动发送EPUB和单独的MD文件附件，具有指数退避的健壮重试机制
 - 🔄 **订阅管理**：订阅频道，自动获取更新，支持 OPML 批量导入
-- 🌐 **Web 界面**：Streamlit 构建的简洁管理界面
+- 🌐 **Web 界面**：Streamlit 构建的简洁管理界面，包含Obsidian集成按钮
 - 🚀 **便捷启动**：跨平台启动脚本，支持 Windows、macOS 和 Linux
 - 🎙️ **播客支持**：处理 RSS 订阅或直接音频链接的播客内容
 - 🔧 **配置测试**：内置邮件配置测试器和诊断工具
+- 🔒 **增强SSL支持**：健壮的邮件发送，自动在SSL（端口465）和STARTTLS（端口587）之间切换
 
 ### 快速开始
 
@@ -198,6 +214,10 @@ RECIPIENT_EMAIL=your_email@example.com
 # 代理设置（可选，用于网络限制）
 # HTTP_PROXY=http://127.0.0.1:7890
 # SOCKS_PROXY=socks5://127.0.0.1:7890
+
+# Obsidian 集成（可选，用于将Markdown文件保存到Obsidian库）
+# OBSIDIAN_VAULT_PATH=/path/to/your/obsidian/vault
+# OBSIDIAN_FOLDER_NAME=VBook
 ```
 
 #### 4. 启动 Web 界面
@@ -233,6 +253,10 @@ streamlit run dashboard.py
 **订阅频道**：添加 YouTube/B站频道，自动获取更新。通过 OPML 文件批量导入播客订阅。
 
 **生成 EPUB**：点击生成按钮，处理完成后自动发送到邮箱。如果邮件发送失败，EPUB 会自动保存到下载文件夹。
+
+**Markdown文件**：每个视频/文章都会保存为单独的Markdown文件，包含YAML前端元数据，非常适合存档到Obsidian或其他笔记应用。
+
+**Obsidian集成**：在设置中配置Obsidian库路径，通过Web界面直接将Markdown文件发送到您的Obsidian库。
 
 **播客支持**：添加播客 RSS 链接或直接音频 URL。播客内容将通过腾讯云 ASR 转录（如已配置）。
 

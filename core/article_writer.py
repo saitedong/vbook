@@ -279,7 +279,7 @@ Format the article in clean markdown."""
                 for i, article_text in enumerate(result, 1):
                     if len(result) > 1:
                         # 为多个部分添加后缀
-                        part_title = f"{video.title} (第{i}部分)"
+                        part_title = f"{video.title} Part {i}"
                     else:
                         part_title = video.title
 
