@@ -326,9 +326,11 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="VBook - 视频转电子书")
     parser.add_argument('command', nargs='?', default='run',
-                        choices=['run', 'list', 'pending', 'add', 'test-email'],
-                        help='命令: run=生成周刊, list=列出订阅, pending=列出待处理, add=添加视频, test-email=测试邮件配置')
+                        choices=['run', 'list', 'pending', 'add', 'test-email', 'reader-sync'],
+                        help='命令: run=生成周刊, list=列出订阅, pending=列出待处理, add=添加视频, test-email=测试邮件配置, reader-sync=从Readwise Reader同步')
     parser.add_argument('url', nargs='?', help='视频URL (用于 add 命令)')
+    parser.add_argument('--dry-run', action='store_true', help='仅列出待处理项目，不实际处理')
+    parser.add_argument('--limit', type=int, help='限制处理数量')
 
     args = parser.parse_args()
 
@@ -351,3 +353,6 @@ if __name__ == "__main__":
             print("\n✅ 邮件配置测试成功！")
         else:
             print(f"\n❌ 邮件配置测试失败: {message}")
+    elif args.command == 'reader-sync':
+        from core.reader_sync import run_reader_sync
+        run_reader_sync(dry_run=args.dry_run, limit=args.limit)
