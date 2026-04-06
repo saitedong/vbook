@@ -6,12 +6,21 @@ import re
 import subprocess
 import json
 import os
+import time
 import tempfile
 from typing import Optional
+from dotenv import load_dotenv
 from .base import BaseExtractor, VideoInfo
+
+load_dotenv()
 
 # 代理设置 - 从环境变量读取，默认使用 127.0.0.1:7890
 PROXY = os.getenv('HTTP_PROXY') or os.getenv('http_proxy') or 'http://127.0.0.1:7890'
+
+# Groq Whisper API（字幕不可用时的音频转录 fallback）
+GROQ_API_KEY = os.getenv('GROQ_API_KEY', '')
+GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo'
+GROQ_MAX_FILE_MB = 25
 
 
 class YouTubeExtractor(BaseExtractor):
@@ -99,8 +108,11 @@ class YouTubeExtractor(BaseExtractor):
             source_type='youtube'
         )
 
-        # 尝试获取字幕
+        # 尝试获取字幕，失败则 fallback 到音频转录
         transcript = self._get_transcript(url, video_id)
+        if not transcript:
+            print(f"  🎙️ 字幕不可用，尝试音频转录 (Groq Whisper)...")
+            transcript = self._transcribe_audio_fallback(url, video.title)
         video.transcript = transcript
 
         return video
@@ -204,6 +216,105 @@ class YouTubeExtractor(BaseExtractor):
                 prev_line = line
 
         return ' '.join(unique_lines) if unique_lines else None
+
+    @staticmethod
+    def _detect_lang_from_title(title: str) -> str:
+        """根据标题中汉字数量判断语言"""
+        chinese_chars = sum(1 for c in title if '\u4e00' <= c <= '\u9fff')
+        return 'zh' if chinese_chars > 3 else 'en'
+
+    def _transcribe_audio_fallback(self, url: str, title: str = '') -> Optional[str]:
+        """当字幕不可用时，下载音频并通过 Groq Whisper 转录"""
+        if not GROQ_API_KEY:
+            print(f"  ⚠ GROQ_API_KEY 未配置，无法进行音频转录")
+            return None
+
+        tmp_dir = None
+        tmp_path = None
+        try:
+            # 用 yt-dlp 下载音频到临时目录
+            tmp_dir = tempfile.mkdtemp()
+            output_template = os.path.join(tmp_dir, 'audio.%(ext)s')
+
+            cmd = [
+                'yt-dlp', '--proxy', PROXY,
+                '-x', '--audio-format', 'mp3',
+                '--audio-quality', '9',  # 最低质量，减小体积
+                '-o', output_template,
+                url
+            ]
+            print(f"  📥 下载音频...")
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+
+            # 不依赖 return code（yt-dlp 常因警告返回非零），而是检查文件
+            audio_files = [f for f in os.listdir(tmp_dir) if f.endswith(('.mp3', '.m4a', '.webm', '.opus', '.wav'))]
+            if not audio_files:
+                print(f"  ⚠ 音频下载失败: {result.stderr[:200] if result.stderr else 'No audio file produced'}")
+                return None
+
+            tmp_path = os.path.join(tmp_dir, audio_files[0])
+            file_size_mb = os.path.getsize(tmp_path) / (1024 * 1024)
+            print(f"  ✓ 下载完成 ({file_size_mb:.1f} MB)")
+
+            # 压缩（如果超过 Groq 25MB 限制）
+            if file_size_mb > GROQ_MAX_FILE_MB:
+                print(f"  📦 文件超限，压缩中...")
+                compressed = tmp_path + '_compressed.mp3'
+                result = subprocess.run(
+                    ['ffmpeg', '-y', '-i', tmp_path, '-ar', '16000', '-ac', '1',
+                     '-b:a', '32k', compressed],
+                    capture_output=True, timeout=120
+                )
+                if result.returncode == 0:
+                    os.remove(tmp_path)
+                    tmp_path = compressed
+                    new_mb = os.path.getsize(tmp_path) / (1024 * 1024)
+                    print(f"  ✓ 压缩后 {new_mb:.1f}MB")
+
+            # Groq Whisper 转录（带 retry，应对 429 限流）
+            import requests
+            whisper_lang = self._detect_lang_from_title(title)
+            print(f"  🎙️ Groq Whisper 转录中（语言: {whisper_lang}）...")
+            t0 = time.time()
+            max_retries = 3
+            for attempt in range(max_retries):
+                with open(tmp_path, 'rb') as f:
+                    groq_resp = requests.post(
+                        'https://api.groq.com/openai/v1/audio/transcriptions',
+                        headers={'Authorization': f'Bearer {GROQ_API_KEY}'},
+                        files={'file': (os.path.basename(tmp_path), f, 'audio/mpeg')},
+                        data={
+                            'model': GROQ_WHISPER_MODEL,
+                            'language': whisper_lang,
+                            'response_format': 'text',
+                        },
+                        timeout=180,
+                    )
+                if groq_resp.status_code == 429:
+                    wait = 30 * (attempt + 1)
+                    print(f"  ⏳ Groq 限流，等待 {wait}s 后重试 ({attempt+1}/{max_retries})...")
+                    time.sleep(wait)
+                    continue
+                groq_resp.raise_for_status()
+                break
+            else:
+                print(f"  ⚠ Groq 限流，{max_retries} 次重试均失败")
+                return None
+            transcript = groq_resp.text.strip()
+            elapsed = time.time() - t0
+            print(f"  ✓ 转录完成 ({elapsed:.0f}s)，共 {len(transcript)} 字符")
+            return transcript if transcript else None
+
+        except Exception as e:
+            print(f"  ⚠ 音频转录失败: {e}")
+            return None
+        finally:
+            import shutil
+            if tmp_dir and os.path.exists(tmp_dir):
+                try:
+                    shutil.rmtree(tmp_dir)
+                except:
+                    pass
 
     def get_channel_videos(self, channel_url: str, limit: int = 10) -> list[VideoInfo]:
         """获取频道最近的视频列表"""

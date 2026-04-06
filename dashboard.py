@@ -510,7 +510,12 @@ def show_settings():
         tencent_key = st.text_input("Secret Key", value=config.get('TENCENT_SECRET_KEY', ''), type="password")
 
         st.markdown("#### 收件邮箱")
-        recipient = st.text_input("EPUB 发送目标邮箱", value=config.get('RECIPIENT_EMAIL', ''))
+        recipient = st.text_input(
+            "EPUB 发送目标邮箱",
+            value=config.get('RECIPIENT_EMAIL', ''),
+            help="支持多个邮箱，用逗号分隔，例如：email1@gmail.com,email2@gmail.com",
+            placeholder="email1@gmail.com,email2@gmail.com,email3@gmail.com"
+        )
 
         st.markdown("#### Obsidian 集成")
         obsidian_vault = st.text_input("Obsidian Vault 路径", value=config.get('OBSIDIAN_VAULT_PATH', ''),

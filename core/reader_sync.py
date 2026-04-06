@@ -38,8 +38,20 @@ def run_reader_sync(dry_run: bool = False, limit: int = None):
     article_writer = get_writer()
     sub_manager = SubscriptionManager()
 
-    # 获取 Later 列表中的视频和播客
-    all_items = reader_client.fetch_video_and_podcast_items(location="later")
+    # 获取 New 和 Later 列表中的视频和播客
+    all_items = []
+    for loc in ["new", "later"]:
+        items = reader_client.fetch_video_and_podcast_items(location=loc)
+        all_items.extend(items)
+    # 去重（同一文档可能在多个位置出现）
+    seen_ids = set()
+    deduped = []
+    for item in all_items:
+        doc_id = item.get("id", "")
+        if doc_id not in seen_ids:
+            seen_ids.add(doc_id)
+            deduped.append(item)
+    all_items = deduped
 
     if not all_items:
         print("\n  Reader Later 列表中没有视频或播客内容。")
@@ -53,8 +65,8 @@ def run_reader_sync(dry_run: bool = False, limit: int = None):
         doc_id = item.get("id", "")
         title = item.get("title", "未知标题")
 
-        # 检查是否已有 vbook 标签
-        if ReadwiseReaderClient.has_tag(item, "vbook"):
+        # 检查是否已有 vbook 或 vbook-skip 标签
+        if ReadwiseReaderClient.has_tag(item, "vbook") or ReadwiseReaderClient.has_tag(item, "vbook-skip"):
             continue
 
         # 检查本地是否已处理（通过 URL 匹配）
@@ -145,7 +157,13 @@ def _process_single_item(
     title = item.get("title", "未知标题")
     author = item.get("author", "未知作者")
 
-    # 1. 提取字幕/转录
+    # 1. 检查链接类型是否支持（不支持则打 vbook-skip 标签，避免每天无效重试）
+    if not extractor_manager.get_extractor(source_url):
+        print(f"  ⚠ 不支持的链接类型，标记为 vbook-skip 以停止重试")
+        reader_client.tag_document(doc_id, "vbook-skip")
+        return False
+
+    # 2. 提取字幕/转录
     print(f"\n  🎬 提取字幕...")
     try:
         video = extractor_manager.extract(source_url)
@@ -154,7 +172,7 @@ def _process_single_item(
         return False
 
     if not video:
-        print(f"  ⚠ 无法提取视频信息（可能是不支持的链接类型）")
+        print(f"  ⚠ 无法提取视频信息")
         return False
 
     if not video.transcript:

@@ -7,8 +7,9 @@ markdown
 # Web dashboard
 streamlit
 
-# Tencent Cloud ASR for podcasts
-tencentcloud-sdk-python
+# Local speech recognition for podcasts (Apple Silicon 优化)
+mlx-whisper
+faster-whisper  # fallback（非 Apple Silicon 环境）
 
 # Utilities
 python-dotenv

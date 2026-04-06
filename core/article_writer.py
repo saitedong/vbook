@@ -4,6 +4,7 @@
 Prompt 来自 zara 的 youtube-to-ebook 项目
 """
 import os
+import re
 import requests
 from typing import Optional, List
 from dotenv import load_dotenv
@@ -17,10 +18,43 @@ PROXIES = {
     'https': PROXY
 }
 
-# DeepSeek API 配置
+# LLM API 配置（支持任意 OpenAI 兼容接口）
 DEEPSEEK_API_KEY = os.getenv('DEEPSEEK_API_KEY')
-DEEPSEEK_API_URL = 'https://api.deepseek.com/v1/chat/completions'
+DEEPSEEK_API_URL = os.getenv('DEEPSEEK_API_URL', 'https://api.deepseek.com/v1/chat/completions')
 MODEL = os.getenv('DEEPSEEK_MODEL', 'deepseek-chat')  # 可从环境变量配置模型
+
+
+def detect_language(text: str) -> str:
+    """
+    检测文本的主要语言
+    通过统计中文字符占比来判断
+
+    Returns:
+        'zh' 中文, 'en' 英文, 或其他语言代码
+    """
+    if not text:
+        return 'en'
+
+    # 取前2000个字符作为样本
+    sample = text[:2000]
+
+    # 统计中文字符数量（CJK统一汉字范围）
+    chinese_chars = len(re.findall(r'[\u4e00-\u9fff\u3400-\u4dbf]', sample))
+    # 统计日文假名
+    japanese_chars = len(re.findall(r'[\u3040-\u309f\u30a0-\u30ff]', sample))
+    # 统计韩文字符
+    korean_chars = len(re.findall(r'[\uac00-\ud7af]', sample))
+    # 统计所有非空白、非标点的字符
+    total_chars = len(re.findall(r'[^\s\d\W]', sample, re.UNICODE)) or 1
+
+    if chinese_chars / total_chars > 0.3:
+        return 'zh'
+    elif japanese_chars / total_chars > 0.3:
+        return 'ja'
+    elif korean_chars / total_chars > 0.3:
+        return 'ko'
+    else:
+        return 'en'
 
 
 class ArticleWriter:
@@ -133,6 +167,10 @@ class ArticleWriter:
 
         print(f"  转录长度: {original_length} 字符")
 
+        # 检测语言并记录到 video 对象
+        detected_lang = detect_language(transcript)
+        video._detected_lang = detected_lang
+
         # 分割转录文本（如果需要）
         transcript_parts = self._split_transcript(transcript)
 
@@ -146,14 +184,78 @@ class ArticleWriter:
                 print(f"  生成第 {part_num}/{len(transcript_parts)} 部分...")
                 print(f"    部分长度: {len(part_transcript)} 字符")
 
-            # zara 的 prompt，一个字不改，但添加部分指示
+            # 添加部分指示
             if len(transcript_parts) > 1:
                 part_indicator = f"\n\n注意：这是完整转录的第 {part_num} 部分，共 {len(transcript_parts)} 部分。请基于这部分内容写一篇完整的、独立的文章。"
                 transcript_for_prompt = part_transcript + part_indicator
             else:
                 transcript_for_prompt = part_transcript
 
-            prompt = f"""You are a skilled magazine writer. Transform this YouTube video transcript into a well-written, engaging article.
+            # 检测转录文本的语言
+            lang = detect_language(transcript_for_prompt)
+            lang_names = {'zh': '中文', 'en': '英文', 'ja': '日文', 'ko': '韩文'}
+            print(f"  检测到内容语言: {lang_names.get(lang, lang)}")
+
+            # 根据语言选择 prompt
+            if lang == 'zh':
+                prompt = f"""你是一位优秀的杂志撰稿人。请将以下转录内容改写为一篇精心撰写、引人入胜的中文文章。
+
+标题: {video.title}
+频道/作者: {video.channel}
+原始链接: {video.url}
+
+内容简介:
+{video.description}
+
+转录文本:
+{transcript_for_prompt}
+
+---
+
+请将这段转录内容改写为一篇杂志风格的中文文章。写作要求：
+- 参考标题和简介来纠正转录中可能存在的错误，尤其是人名、公司名或专业术语。
+- 以一个吸引人的标题开头（与原标题不同）
+- 目标读者是有好奇心、聪明但非该领域专家的普通读者
+- 文章要引人入胜、通俗易读。遇到术语或生僻内容时要加以解释。追求极高的写作质量
+- 捕捉核心观点，尤其是反常规的见解、令人难忘的故事和出人意料的洞察。保留关键引用（清理口语化表达和转录错误）
+- 文章长度没有固定要求，取决于原始内容的长度和信息密度。请自行判断，目标是写出一篇令人满意的深度长文
+- 不要出现"在这个视频中"之类的表述——将其作为独立文章来写。假设读者没有看过原始内容，对其一无所知。这篇文章是原始内容的替代品，而非补充
+
+请用中文撰写，格式使用 markdown。"""
+            elif lang == 'ja':
+                prompt = f"""あなたは優れた雑誌ライターです。以下のトランスクリプトを、よく書かれた魅力的な日本語の記事に変換してください。
+
+タイトル: {video.title}
+チャンネル: {video.channel}
+URL: {video.url}
+
+説明:
+{video.description}
+
+トランスクリプト:
+{transcript_for_prompt}
+
+---
+
+このトランスクリプトを雑誌記事にリライトしてください。日本語で書いてください。Format the article in clean markdown."""
+            elif lang == 'ko':
+                prompt = f"""당신은 숙련된 잡지 작가입니다. 다음 트랜스크립트를 잘 쓰여진 매력적인 한국어 기사로 변환하세요.
+
+제목: {video.title}
+채널: {video.channel}
+URL: {video.url}
+
+설명:
+{video.description}
+
+트랜스크립트:
+{transcript_for_prompt}
+
+---
+
+이 트랜스크립트를 잡지 기사로 다시 작성하세요. 한국어로 작성하세요. Format the article in clean markdown."""
+            else:
+                prompt = f"""You are a skilled magazine writer. Transform this YouTube video transcript into a well-written, engaging article.
 
 VIDEO TITLE: {video.title}
 CHANNEL: {video.channel}
@@ -188,7 +290,7 @@ Format the article in clean markdown."""
                     "messages": [
                         {"role": "user", "content": prompt}
                     ],
-                    "max_tokens": 8192
+                    "max_tokens": 65536
                 }
 
                 response = requests.post(
@@ -202,6 +304,8 @@ Format the article in clean markdown."""
                 if response.status_code == 200:
                     result = response.json()
                     article = result['choices'][0]['message']['content']
+                    # 过滤推理模型的 <think>...</think> 思考过程（如 MiniMax M2.7、DeepSeek-reasoner）
+                    article = re.sub(r'<think>.*?</think>', '', article, flags=re.DOTALL).strip()
 
                     if len(transcript_parts) > 1:
                         print(f"    ✓ 第 {part_num} 部分生成完成")
@@ -264,6 +368,9 @@ Format the article in clean markdown."""
                 # write_article 返回 None，表示失败
                 continue
 
+            # 获取检测到的语言
+            detected_lang = getattr(video, '_detected_lang', 'en')
+
             if isinstance(result, str):
                 # 单个文章字符串（向后兼容）
                 articles.append({
@@ -271,7 +378,8 @@ Format the article in clean markdown."""
                     "channel": video.channel,
                     "url": video.url,
                     "article": result,
-                    "source_type": video.source_type
+                    "source_type": video.source_type,
+                    "lang": detected_lang
                 })
                 total_articles_generated += 1
             elif isinstance(result, list):
@@ -279,7 +387,7 @@ Format the article in clean markdown."""
                 for i, article_text in enumerate(result, 1):
                     if len(result) > 1:
                         # 为多个部分添加后缀
-                        part_title = f"{video.title} Part {i}"
+                        part_title = f"{video.title} 第{i}部分" if detected_lang == 'zh' else f"{video.title} Part {i}"
                     else:
                         part_title = video.title
 
@@ -288,7 +396,8 @@ Format the article in clean markdown."""
                         "channel": video.channel,
                         "url": video.url,
                         "article": article_text,
-                        "source_type": video.source_type
+                        "source_type": video.source_type,
+                        "lang": detected_lang
                     })
                     total_articles_generated += 1
 

@@ -3,6 +3,7 @@ EPUB 生成模块
 复用 zara 的 youtube-to-ebook 项目代码
 """
 import os
+import re
 from datetime import datetime
 from ebooklib import epub
 import markdown
@@ -25,17 +26,50 @@ def create_epub(articles: list[dict], output_dir: str = None) -> str:
 
     os.makedirs(output_dir, exist_ok=True)
 
-    today = datetime.now().strftime("%B %d, %Y")
-    filename = f"weekly_digest_{datetime.now().strftime('%Y%m%d')}.epub"
+    # 检测文章的主要语言
+    lang = 'en'
+    if articles:
+        # 优先使用文章中携带的语言信息
+        lang_counts = {}
+        for article in articles:
+            article_lang = article.get('lang', 'en')
+            lang_counts[article_lang] = lang_counts.get(article_lang, 0) + 1
+        lang = max(lang_counts, key=lang_counts.get)
+
+    # 根据语言设置日期格式
+    if lang == 'zh':
+        today = datetime.now().strftime("%Y年%m月%d日")
+    elif lang == 'ja':
+        today = datetime.now().strftime("%Y年%m月%d日")
+    elif lang == 'ko':
+        today = datetime.now().strftime("%Y년 %m월 %d일")
+    else:
+        today = datetime.now().strftime("%B %d, %Y")
+
+    # 如果所有文章来自同一个视频，用视频标题命名
+    unique_urls = {a.get('url', '') for a in articles}
+    if len(unique_urls) == 1 and articles:
+        video_title = articles[0].get('title', '').strip()
+    else:
+        video_title = ''
+
+    if video_title:
+        book_title = video_title
+        safe_title = re.sub(r'[^\w\u4e00-\u9fff\-]', '_', video_title)[:60].strip('_')
+        filename = f"vbook_{safe_title}_{datetime.now().strftime('%Y%m%d')}.epub"
+    else:
+        book_title = f"VBook 精选 - {today}" if lang == 'zh' else f"VBook Digest - {today}"
+        filename = f"weekly_digest_{datetime.now().strftime('%Y%m%d')}.epub"
+
     filepath = os.path.join(output_dir, filename)
 
     # 创建电子书
     book = epub.EpubBook()
 
-    # 设置元数据
+    # 设置元数据（根据语言动态调整）
     book.set_identifier(f"weekly-digest-{datetime.now().strftime('%Y%m%d%H%M%S')}")
-    book.set_title(f"VBook Digest - {today}")
-    book.set_language("en")
+    book.set_title(book_title)
+    book.set_language(lang)
     book.add_author("VBook")
 
     # CSS 样式（来自 zara 项目）
@@ -119,7 +153,7 @@ def create_epub(articles: list[dict], output_dir: str = None) -> str:
         chapter = epub.EpubHtml(
             title=article['title'][:50],
             file_name=f"chapter_{i+1}.xhtml",
-            lang="en"
+            lang=article.get('lang', lang)
         )
         chapter.content = chapter_content
         chapter.add_item(nav_css)

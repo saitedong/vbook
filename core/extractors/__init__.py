@@ -2,15 +2,11 @@
 字幕提取器统一入口
 """
 from typing import Optional
-import os
-from dotenv import load_dotenv
 
 from .base import BaseExtractor, VideoInfo
 from .youtube import YouTubeExtractor
 from .bilibili import BilibiliExtractor
 from .podcast import PodcastExtractor
-
-load_dotenv()
 
 
 class ExtractorManager:
@@ -23,12 +19,8 @@ class ExtractorManager:
         self.extractors.append(YouTubeExtractor())
         self.extractors.append(BilibiliExtractor())
 
-        # 播客提取器需要腾讯云凭证
-        podcast_extractor = PodcastExtractor(
-            secret_id=os.getenv('TENCENT_SECRET_ID'),
-            secret_key=os.getenv('TENCENT_SECRET_KEY')
-        )
-        self.extractors.append(podcast_extractor)
+        # 播客提取器（使用 Groq Whisper API，无需额外参数）
+        self.extractors.append(PodcastExtractor())
 
     def get_extractor(self, url: str) -> Optional[BaseExtractor]:
         """根据 URL 获取对应的提取器"""
