@@ -470,7 +470,22 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
     # 邮件发送重试机制
     max_retries = 5
     retry_delay = 10  # 秒
-    initial_timeout = 120  # 初始超时时间（秒）
+    initial_timeout = 30  # 超时时间（秒）
+
+    # 通过 SOCKS5 代理发送（代理环境变量可能是小写）
+    _socks_url = (os.getenv('SOCKS_PROXY') or os.getenv('socks_proxy') or
+                  os.getenv('ALL_PROXY') or os.getenv('all_proxy'))
+    _use_socks = False
+    _orig_socket_class = None
+    if SOCKS_AVAILABLE and _socks_url and 'socks5' in _socks_url:
+        import re as _re
+        _m = _re.match(r'socks5://([^:]+):(\d+)', _socks_url)
+        if _m:
+            socks.set_default_proxy(socks.SOCKS5, _m.group(1), int(_m.group(2)))
+            _orig_socket_class = socket.socket
+            socket.socket = socks.socksocket
+            _use_socks = True
+            print(f"  使用 SOCKS5 代理: {_m.group(1)}:{_m.group(2)}")
 
     try:
         for attempt in range(1, max_retries + 1):
@@ -480,11 +495,9 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
                 # 方法1：首先尝试 SSL (端口 465)
                 try:
                     print("  尝试 SSL 连接 (端口 465)...")
-                    # 创建SSL上下文，禁用证书验证以解决证书问题
                     context = ssl.create_default_context()
                     context.check_hostname = False
                     context.verify_mode = ssl.CERT_NONE
-                    # 使用自定义SSL上下文连接
                     server = smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=initial_timeout, context=context)
                     with server:
                         server.login(GMAIL_ADDRESS, GMAIL_APP_PASSWORD)
@@ -498,10 +511,8 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
 
                     # 方法2：尝试 STARTTLS (端口 587)
                     try:
-                        # 使用标准SMTP连接 + STARTTLS，创建SSL上下文
                         server = smtplib.SMTP("smtp.gmail.com", 587, timeout=initial_timeout)
                         with server:
-                            # 创建SSL上下文，禁用证书验证
                             context = ssl.create_default_context()
                             context.check_hostname = False
                             context.verify_mode = ssl.CERT_NONE
@@ -512,7 +523,7 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
 
                     except Exception as starttls_error:
                         print(f"  ✗ STARTTLS 连接也失败: {starttls_error}")
-                        raise starttls_error  # 重新抛出异常以便外层捕获
+                        raise starttls_error
 
                 print("✓ 周刊发送成功!")
 
@@ -595,6 +606,10 @@ def send_newsletter(articles: list[dict], epub_path: str, recipient_email: str =
         import traceback
         traceback.print_exc()
         return False
+
+    finally:
+        if _orig_socket_class is not None:
+            socket.socket = _orig_socket_class
 
 
 def test_smtp_connection(timeout=30):

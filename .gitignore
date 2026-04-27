@@ -58,3 +58,6 @@ Thumbs.db
 
 # Test files
 test_*.py
+# Cookies 文件（含账户凭证，不入 git）
+*cookies*.txt
+youtube_cookies.txt

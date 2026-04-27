@@ -1,6 +1,6 @@
 """
 文章生成模块
-使用 DeepSeek API 将字幕转换为杂志风格文章
+使用 LLM API 将字幕转换为杂志风格文章
 Prompt 来自 zara 的 youtube-to-ebook 项目
 """
 import os
@@ -19,9 +19,9 @@ PROXIES = {
 }
 
 # LLM API 配置（支持任意 OpenAI 兼容接口）
-DEEPSEEK_API_KEY = os.getenv('DEEPSEEK_API_KEY')
-DEEPSEEK_API_URL = os.getenv('DEEPSEEK_API_URL', 'https://api.deepseek.com/v1/chat/completions')
-MODEL = os.getenv('DEEPSEEK_MODEL', 'deepseek-chat')  # 可从环境变量配置模型
+LLM_API_KEY = os.getenv('LLM_API_KEY')
+LLM_API_URL = os.getenv('LLM_API_URL', 'https://api.deepseek.com/v1/chat/completions')
+MODEL = os.getenv('LLM_MODEL', 'deepseek-chat')
 
 
 def detect_language(text: str) -> str:
@@ -62,11 +62,11 @@ class ArticleWriter:
 
     def __init__(self, api_key: str = None):
         """初始化"""
-        self.api_key = api_key or DEEPSEEK_API_KEY
+        self.api_key = api_key or LLM_API_KEY
         if not self.api_key:
-            print("  ⚠ DEEPSEEK_API_KEY 未配置")
+            print("  ⚠ LLM_API_KEY 未配置")
         else:
-            print("  ✓ DeepSeek API 已配置")
+            print("  ✓ LLM API 已配置")
 
     def _split_transcript(self, transcript: str, max_chars: int = 80000) -> List[str]:
         """
@@ -294,7 +294,7 @@ Format the article in clean markdown."""
                 }
 
                 response = requests.post(
-                    DEEPSEEK_API_URL,
+                    LLM_API_URL,
                     headers=headers,
                     json=data,
                     proxies=PROXIES,

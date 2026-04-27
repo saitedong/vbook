@@ -101,7 +101,17 @@ class ReadwiseReaderClient:
         podcasts = self.fetch_items("podcast", location)
         print(f"     找到 {len(podcasts)} 个播客")
 
-        all_items = videos + podcasts
+        # rss 类别中可能包含通过 RSS 订阅保存的 YouTube 视频（Reader 会将其归类为 rss 而非 video）
+        rss_items = self.fetch_items("rss", location)
+        youtube_from_rss = [
+            item for item in rss_items
+            if 'youtube.com/watch' in (item.get('source_url') or '')
+            or 'youtu.be/' in (item.get('source_url') or '')
+        ]
+        if youtube_from_rss:
+            print(f"     另找到 {len(youtube_from_rss)} 个 RSS 来源的 YouTube 视频")
+
+        all_items = videos + podcasts + youtube_from_rss
 
         # 过滤 YouTube Shorts
         before_count = len(all_items)

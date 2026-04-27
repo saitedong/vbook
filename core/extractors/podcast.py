@@ -1,6 +1,6 @@
 """
 播客语音转文字提取器
-使用 Groq Whisper API 进行语音识别（极速，免费）
+使用 OpenAI Whisper API 进行语音识别
 """
 import re
 import hashlib
@@ -9,6 +9,7 @@ import tempfile
 import os
 import subprocess
 import json
+import uuid
 from typing import Optional
 from .base import BaseExtractor, VideoInfo
 
@@ -23,14 +24,20 @@ load_dotenv()
 proxy_raw = os.getenv('HTTP_PROXY') or os.getenv('http_proxy')
 PROXY = proxy_raw if proxy_raw and proxy_raw.strip() else None
 
-# Groq Whisper API
-GROQ_API_KEY = os.getenv('GROQ_API_KEY', '')
-GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo'  # 最快，中文效果好
-GROQ_MAX_FILE_MB = 25  # Groq 单文件上限
+# 腾讯云 ASR（录音文件识别，异步 URL 提交）
+TENCENT_SECRET_ID  = os.getenv('TENCENT_SECRET_ID', '')
+TENCENT_SECRET_KEY = os.getenv('TENCENT_SECRET_KEY', '')
+
+# 火山引擎 TOS 对象存储（音频中转，供 ASR 服务器下载）
+TOS_ACCESS_KEY = os.getenv('TOS_ACCESS_KEY', '')
+TOS_SECRET_KEY = os.getenv('TOS_SECRET_KEY', '')
+TOS_REGION     = os.getenv('TOS_REGION', 'cn-beijing')
+TOS_ENDPOINT   = os.getenv('TOS_ENDPOINT', 'tos-cn-beijing.volces.com').replace('https://', '').replace('http://', '')
+TOS_BUCKET     = os.getenv('TOS_BUCKET', 'vbook-audio-temp')
 
 
 class PodcastExtractor(BaseExtractor):
-    """播客语音转文字提取器（Groq Whisper API）"""
+    """播客语音转文字提取器（OpenAI Whisper API）"""
 
     # 常见播客 RSS 后缀
     PATTERNS = [
@@ -55,8 +62,8 @@ class PodcastExtractor(BaseExtractor):
     ]
 
     def __init__(self):
-        if not GROQ_API_KEY:
-            print("  ⚠ GROQ_API_KEY 未配置")
+        if not TENCENT_SECRET_ID or not TENCENT_SECRET_KEY:
+            print("  ⚠ TENCENT_SECRET_ID / TENCENT_SECRET_KEY 未配置")
 
     def can_handle(self, url: str) -> bool:
         """判断是否为播客链接"""
@@ -428,103 +435,172 @@ class PodcastExtractor(BaseExtractor):
         return video
 
     def _transcribe_audio(self, audio_url: str, lang: str = 'zh') -> Optional[str]:
-        """下载音频并通过 Groq Whisper API 转录
-
-        Args:
-            audio_url: 音频 URL（http/https 直链）
-            lang: 语言提示，'zh' 中文，'en' 英文
-        """
-        if not GROQ_API_KEY:
-            print("  ⚠ GROQ_API_KEY 未配置，无法转录")
+        """下载音频 → 上传到火山引擎 TOS → 提交豆包 ASR → 轮询结果 → 清理 TOS"""
+        if not TENCENT_SECRET_ID or not TENCENT_SECRET_KEY:
+            print("  ⚠ 腾讯云 ASR 未配置，无法转录")
             return None
 
-        # 1. 下载音频
-        print(f"  📥 下载音频文件...")
+        proxies = {'http': PROXY, 'https': PROXY} if PROXY else None
+
+        # 从 URL 推断音频格式
+        path = audio_url.lower().split('?')[0]
+        if path.endswith('.m4a'):
+            fmt = 'm4a'
+        elif path.endswith('.wav'):
+            fmt = 'wav'
+        elif path.endswith('.ogg'):
+            fmt = 'ogg'
+        else:
+            fmt = 'mp3'
+
+        # ── Step 1: 下载音频到本地临时文件 ──────────────────────────────────
+        print(f"  ⬇️ 正在下载音频（{fmt}）...")
         tmp_path = None
         try:
-            proxies = {'http': PROXY, 'https': PROXY} if PROXY else None
-            resp = requests.get(audio_url, proxies=proxies, timeout=120, stream=True)
-            resp.raise_for_status()
-            content_type = resp.headers.get('Content-Type', '')
-            if 'm4a' in content_type or 'm4a' in audio_url:
-                suffix = '.m4a'
-            elif 'mpeg' in content_type or 'mp3' in audio_url:
-                suffix = '.mp3'
-            else:
-                suffix = '.mp3'
-            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-                tmp_path = tmp.name
-                for chunk in resp.iter_content(chunk_size=1024 * 1024):
-                    if chunk:
-                        tmp.write(chunk)
-            file_size_mb = os.path.getsize(tmp_path) / (1024 * 1024)
-            print(f"  ✓ 下载完成 ({file_size_mb:.1f} MB)")
+            with tempfile.NamedTemporaryFile(suffix=f'.{fmt}', delete=False) as f:
+                tmp_path = f.name
+            dl_headers = {
+                'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
+                'Referer': audio_url,
+            }
+            r = requests.get(audio_url, headers=dl_headers, proxies=proxies,
+                             stream=True, timeout=180)
+            r.raise_for_status()
+            size = 0
+            with open(tmp_path, 'wb') as f:
+                for chunk in r.iter_content(65536):
+                    f.write(chunk)
+                    size += len(chunk)
+            print(f"  ✓ 下载完成（{size / 1024 / 1024:.1f} MB）")
         except Exception as e:
             print(f"  ⚠ 音频下载失败: {e}")
             if tmp_path and os.path.exists(tmp_path):
-                os.remove(tmp_path)
+                os.unlink(tmp_path)
             return None
 
-        # 2. 若文件超过 Groq 25MB 限制，用 ffmpeg 压缩到 64kbps
+        # ── Step 1b: ffmpeg 转码为 16kHz 单声道 MP3（确保与 ASR 参数匹配）──
+        converted_path = tmp_path + '.mp3'
         try:
-            file_size_mb = os.path.getsize(tmp_path) / (1024 * 1024)
-            if file_size_mb > GROQ_MAX_FILE_MB:
-                print(f"  📦 文件 {file_size_mb:.1f}MB 超限，压缩中...")
-                compressed = tmp_path + '_compressed.mp3'
-                result = subprocess.run(
-                    ['ffmpeg', '-y', '-i', tmp_path, '-ar', '16000', '-ac', '1',
-                     '-b:a', '32k', compressed],
-                    capture_output=True, timeout=120
-                )
-                if result.returncode == 0:
-                    os.remove(tmp_path)
-                    tmp_path = compressed
-                    new_mb = os.path.getsize(tmp_path) / (1024 * 1024)
-                    print(f"  ✓ 压缩后 {new_mb:.1f}MB")
-                else:
-                    print(f"  ⚠ ffmpeg 压缩失败，尝试直接上传")
-
-            # 3. 调用 Groq Whisper API（带 retry，应对 429 限流）
-            whisper_lang = 'zh' if lang == 'zh' else 'en'
-            print(f"  🎙️ Groq Whisper 转录中（语言: {whisper_lang}）...")
-            t0 = time.time()
-            max_retries = 3
-            for attempt in range(max_retries):
-                with open(tmp_path, 'rb') as f:
-                    groq_resp = requests.post(
-                        'https://api.groq.com/openai/v1/audio/transcriptions',
-                        headers={'Authorization': f'Bearer {GROQ_API_KEY}'},
-                        files={'file': (os.path.basename(tmp_path), f, 'audio/mpeg')},
-                        data={
-                            'model': GROQ_WHISPER_MODEL,
-                            'language': whisper_lang,
-                            'response_format': 'text',
-                        },
-                        timeout=180,
-                    )
-                if groq_resp.status_code == 429:
-                    wait = 30 * (attempt + 1)
-                    print(f"  ⏳ Groq 限流，等待 {wait}s 后重试 ({attempt+1}/{max_retries})...")
-                    time.sleep(wait)
-                    continue
-                groq_resp.raise_for_status()
-                break
+            conv = subprocess.run(
+                ['ffmpeg', '-y', '-i', tmp_path,
+                 '-ar', '16000', '-ac', '1', '-ab', '32k', '-f', 'mp3',
+                 converted_path],
+                capture_output=True, timeout=300
+            )
+            if conv.returncode == 0:
+                os.unlink(tmp_path)
+                tmp_path = converted_path
+                fmt = 'mp3'
+                size2 = os.path.getsize(tmp_path)
+                print(f"  ✓ 转码完成（{size2 / 1024 / 1024:.1f} MB，16kHz 单声道 MP3）")
             else:
-                print(f"  ⚠ Groq 限流，{max_retries} 次重试均失败")
-                return None
-            transcript = groq_resp.text.strip()
-            elapsed = time.time() - t0
-            print(f"  ✓ 转录完成 ({elapsed:.0f}s)，共 {len(transcript)} 字符")
-            return transcript if transcript else None
+                print(f"  ⚠ ffmpeg 转码失败，使用原始文件: {conv.stderr[-200:].decode()}")
+                if os.path.exists(converted_path):
+                    os.unlink(converted_path)
         except Exception as e:
-            print(f"  ⚠ Groq 转录失败: {e}")
-            return None
+            print(f"  ⚠ ffmpeg 异常，使用原始文件: {e}")
+            if os.path.exists(converted_path):
+                os.unlink(converted_path)
+
+        # ── Step 2: 上传到火山引擎 TOS（与 ASR 同网络，保证可达）────────────
+        print(f"  ⬆️ 上传到 TOS...")
+        import tos as tos_sdk
+        tos_key = f"audio/{uuid.uuid4()}.{fmt}"
+        hosted_url = None
+        tos_client = None
+        try:
+            # TOS 是国内服务，直连即可，绕过代理避免超时
+            _saved_proxies = {}
+            for var in ('HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy'):
+                if var in os.environ:
+                    _saved_proxies[var] = os.environ.pop(var)
+            try:
+                tos_client = tos_sdk.TosClientV2(
+                    ak=TOS_ACCESS_KEY, sk=TOS_SECRET_KEY,
+                    endpoint=TOS_ENDPOINT, region=TOS_REGION,
+                    socket_timeout=300, request_timeout=300,
+                )
+                with open(tmp_path, 'rb') as f:
+                    tos_client.put_object(bucket=TOS_BUCKET, key=tos_key, content=f)
+            finally:
+                os.environ.update(_saved_proxies)  # 恢复代理设置
+            pre = tos_client.pre_signed_url(tos_sdk.HttpMethodType.Http_Method_Get, bucket=TOS_BUCKET, key=tos_key, expires=7200)
+            hosted_url = pre.signed_url
+            print(f"  ✓ 上传成功（TOS）")
+        except Exception as e:
+            print(f"  ⚠ TOS 上传失败: {e}")
         finally:
             if tmp_path and os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+
+        if not hosted_url:
+            return None
+
+        # ── Step 3 & 4: 腾讯云 ASR 提交 + 轮询，结束后清理 TOS ─────────────
+        from tencentcloud.common import credential as tc_cred
+        from tencentcloud.asr.v20190614 import asr_client, models as asr_models
+
+        engine = '16k_zh' if lang == 'zh' else '16k_en'
+        print(f"  🎙️ 腾讯云 ASR 提交任务（引擎: {engine}）...")
+        t0 = time.time()
+        result_text = None
+
+        try:
+            cred = tc_cred.Credential(TENCENT_SECRET_ID, TENCENT_SECRET_KEY)
+            client = asr_client.AsrClient(cred, 'ap-guangzhou')
+
+            req = asr_models.CreateRecTaskRequest()
+            req.EngineModelType = engine
+            req.ChannelNum = 1
+            req.ResTextFormat = 0
+            req.SourceType = 0   # URL 模式
+            req.Url = hosted_url
+
+            resp = client.CreateRecTask(req)
+            task_id = resp.Data.TaskId
+            print(f"  ✓ 任务已提交（TaskId: {task_id}）")
+
+            for i in range(240):  # 最多等 20 分钟
+                time.sleep(5)
+                sr = asr_models.DescribeTaskStatusRequest()
+                sr.TaskId = task_id
+                sr_resp = client.DescribeTaskStatus(sr)
+                status = sr_resp.Data.Status  # 0=等待 1=处理中 2=成功 3=失败
+
+                if status == 2:
+                    text = sr_resp.Data.Result or ''
+                    elapsed = time.time() - t0
+                    if text:
+                        print(f"  ✓ 转录完成（{elapsed:.0f}s），共 {len(text)} 字符")
+                        result_text = text
+                    else:
+                        print(f"  ⚠ 转录完成但结果为空")
+                    break
+                elif status == 3:
+                    print(f"  ✗ ASR 任务失败: {sr_resp.Data.ErrorMsg}")
+                    break
+
+                if i % 6 == 5:
+                    print(f"  ⏳ 转录处理中...（{time.time() - t0:.0f}s）")
+            else:
+                print(f"  ⚠ 转录超时（20 分钟）")
+
+        except Exception as e:
+            print(f"  ⚠ 腾讯云 ASR 失败: {e}")
+        finally:
+            # 清理 TOS 临时文件
+            if tos_client and tos_key:
                 try:
-                    os.remove(tmp_path)
-                except:
+                    _saved = {}
+                    for var in ('HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy'):
+                        if var in os.environ:
+                            _saved[var] = os.environ.pop(var)
+                    tos_client.delete_object(bucket=TOS_BUCKET, key=tos_key)
+                    os.environ.update(_saved)
+                except Exception:
                     pass
+
+        return result_text
     def get_channel_videos(self, channel_url: str, limit: int = 10) -> list[VideoInfo]:
         """获取播客最近的节目列表"""
         print(f"  正在获取播客节目列表: {channel_url}")
